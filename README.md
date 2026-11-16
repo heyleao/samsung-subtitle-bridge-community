@@ -21,7 +21,7 @@ You need a Linux host with Docker Compose, a trusted HTTPS address reachable by 
 
 **This is not a standalone subtitle provider.** Installing the manifest alone is not enough: the bridge must reach your video origin. One deployment connects to one configured streaming service. Do not expose that streaming service to the internet.
 
-The supplied container is limited to 0.5 CPU and 384 MiB RAM. This is not a host sizing recommendation or a public-service capacity guarantee. No GPU or video transcoding is used.
+No GPU is needed. The bridge processes subtitle text, not the video.
 
 ## Get Started
 

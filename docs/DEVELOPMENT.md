@@ -28,6 +28,8 @@ Only the existing Portuguese preference is prepared ahead of selection. Other av
 
 ## Resource Boundaries
 
+The supplied `compose.yaml` caps the addon at 0.5 CPU, 384 MiB RAM and 96 processes. These are container limits, not the total memory needed by the host. Adjust them after measuring your deployment; additional CPU or RAM does not remove latency at the video origin.
+
 - One extraction active, up to two queued; duplicate requests share the same track job.
 - Eight bounded range readers and two concurrent discoveries.
 - Extraction budget: five minutes, 64 MiB requested bytes and 2,000 range requests.

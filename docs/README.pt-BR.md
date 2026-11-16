@@ -21,7 +21,7 @@ Você precisa de um servidor Linux com Docker Compose, um endereço HTTPS confi�
 
 **Não é um provedor independente de legendas.** Instalar apenas o manifesto não basta: o bridge precisa alcançar a origem do vídeo. Cada instalação se conecta a um serviço de streaming configurado. Não exponha esse serviço de streaming à internet.
 
-O container fornecido tem limites de 0,5 CPU e 384 MiB de RAM. Isso não é uma recomendação de tamanho da VM nem garantia de capacidade para um serviço público. Não utiliza GPU nem converte o vídeo.
+Não precisa de GPU. O bridge processa o texto das legendas, sem converter o vídeo.
 
 ## Comece aqui
 
