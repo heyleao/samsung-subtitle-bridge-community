@@ -78,7 +78,7 @@ Check `https://YOUR_DOMAIN/health.json`. It should return the same health result
 3. On the TV, sign in to the same account and choose **Synchronize addons**.
 4. Reopen the video and choose the embedded subtitle language marked **Completa**.
 
-The first extraction may take minutes. **Previa parcial** is optional and contains only the beginning; it does not update automatically while selected.
+The first extraction may take minutes. The addon offers complete tracks and waits for preparation to finish. An older preview already loaded by the player will not grow automatically: select **Completa** once or reopen the video.
 
 Do not publish the manifest URL or use it as a community listing. Anyone with your key can access this installation's prepared subtitles and status.
 

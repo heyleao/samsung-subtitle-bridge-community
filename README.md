@@ -32,12 +32,11 @@ No GPU is needed. The bridge processes subtitle text, not the video.
 
 Keep your installation URL private. It contains an access key; never submit a personal installation link to a public catalog.
 
-## Complete Or Preview?
+## Complete Subtitles
 
-- **Completa:** the complete extracted track. Recommended for normal playback.
-- **Previa parcial:** the beginning extracted so far, while the rest is prepared.
+The regular subtitle list offers only **Completa**, the complete extracted track. A first extraction can still take minutes; cached results are much faster. A request waits for the full track instead of returning a prefix that ends during playback.
 
-The first extraction may take minutes, depending on the source. Cached results are much faster. A preview already loaded by the TV does not expand automatically: select the complete track once it is ready.
+Older preview URLs remain valid but now wait for the same complete track. A partial subtitle already loaded by the player cannot be replaced by changing the server: select **Completa** once or reopen the video. This is not live/incremental subtitle rendering and does not require a modified Stremio client.
 
 ## Current Limits
 

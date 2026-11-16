@@ -32,12 +32,11 @@ Não precisa de GPU. O bridge processa o texto das legendas, sem converter o ví
 
 Guarde o link de instalação. Ele contém uma chave de acesso e não deve ser enviado ao catálogo público nem aparecer em fotos ou chamados de suporte.
 
-## Completa ou prévia?
+## Legenda completa
 
-- **Completa:** toda a faixa extraída. Recomendada para assistir normalmente.
-- **Previa parcial:** apenas o começo já extraído, enquanto o restante é preparado.
+A lista normal oferece somente **Completa**, com toda a faixa extraída. A primeira extração ainda pode levar minutos; o cache é muito mais rápido. A requisição aguarda a faixa inteira, em vez de entregar um começo que termine no meio da reprodução.
 
-A primeira extração pode levar minutos, conforme a origem. Os resultados já preparados carregam muito mais rápido. A prévia que a TV já abriu não cresce sozinha: selecione a completa quando estiver pronta.
+Os links antigos de prévia continuam válidos, mas passam a aguardar a mesma faixa completa. Uma prévia já carregada na TV não pode ser substituída pelo servidor: selecione **Completa** uma vez ou reabra o vídeo. Isso não é legenda incremental ao vivo e não exige alterar o Stremio original.
 
 ## Limitações atuais
 

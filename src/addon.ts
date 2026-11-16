@@ -34,12 +34,10 @@ export function createAddon(config: Config, engine = new Engine(config.engineUrl
       // Prewarm only the existing Portuguese preference, never every available language.
       if (preferred) void store.prepare(file, preferred).catch(() => {});
       request.outcome = tracks.length ? 'matched' : 'no_supported_tracks';
-      return { subtitles: tracks.flatMap(track => {
+      return { subtitles: tracks.map(track => {
         const { key: trackKey, ticket } = trackTicket(file, track, config);
-        return [{ id: `embedded-${track.lang}-${trackKey}`, lang: track.lang, label: track.label + ' - Completa',
-          url: new URL(`/${config.token}/subtitle/${ticket}/${trackKey}.srt`, config.publicBaseUrl).toString() },
-        { id: `preview-${track.lang}-${trackKey}`, lang: track.lang, label: track.label + ' - Previa parcial',
-          url: new URL(`/${config.token}/preview/${ticket}/${trackKey}.preview.srt`, config.publicBaseUrl).toString() }];
+        return { id: `embedded-${track.lang}-${trackKey}`, lang: track.lang, label: track.label + ' - Completa',
+          url: new URL(`/${config.token}/subtitle/${ticket}/${trackKey}.srt`, config.publicBaseUrl).toString() };
       }), cacheMaxAge: 0 };
     } catch (error) {
       request.outcome = error instanceof SafeError ? error.code : 'engine_or_matching_failed';

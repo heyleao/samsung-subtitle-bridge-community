@@ -54,7 +54,7 @@ Keep `/health.json`, `/configure`, `/configure.js` and `/installations` off the 
 3. On the TV, use the same account and synchronize addons.
 4. Reopen the video and choose **Hospedado: … - Completa**.
 
-Each installation receives a separate key. Do not distribute one personal key to every user or submit a keyed manifest to the public catalog. An exact, unambiguous MKV filename is required. ASS/SSA/SRT/WebVTT text is converted, not translated. No OCR, PGS or video transcoding. New subtitles can still take over two minutes when peers are slow. Partial previews do not automatically expand in the original player.
+Each installation receives a separate key. Do not distribute one personal key to every user or submit a keyed manifest to the public catalog. An exact, unambiguous MKV filename is required. ASS/SSA/SRT/WebVTT text is converted, not translated. No OCR, PGS or video transcoding. New subtitles can still take over two minutes when peers are slow. Only complete tracks are offered; an older preview already loaded in the player does not automatically expand.
 
 ## 4. Measure And Update
 

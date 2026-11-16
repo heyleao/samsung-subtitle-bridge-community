@@ -56,7 +56,7 @@ Mantenha `/health.json`, `/configure`, `/configure.js` e `/installations` fora d
 
 Cada cadastro recebe uma chave própria. Não use um único link pessoal para todos e **não envie esse link ao catálogo público**. O código de convite não deve acompanhar o manifesto.
 
-A fonte precisa informar um nome MKV exato e não ambíguo. Legendas ASS/SSA/SRT/WebVTT são convertidas para SRT; não há tradução, OCR, PGS nem transcodificação de vídeo. Peers lentos podem fazer uma extração nova ultrapassar dois minutos. A prévia parcial não cresce automaticamente no player.
+A fonte precisa informar um nome MKV exato e não ambíguo. Legendas ASS/SSA/SRT/WebVTT são convertidas para SRT; não há tradução, OCR, PGS nem transcodificação de vídeo. Peers lentos podem fazer uma extração nova ultrapassar dois minutos. Somente faixas completas são oferecidas; uma prévia antiga já carregada no player não cresce automaticamente.
 
 ## 4. Medir e Atualizar
 

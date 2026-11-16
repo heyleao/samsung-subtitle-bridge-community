@@ -78,7 +78,7 @@ Confira `https://SEU_DOMINIO/health.json`. Deve retornar a mesma resposta de sa�
 3. Na TV, entre na mesma conta e escolha **Sincronizar addons**.
 4. Reabra o vídeo e selecione a legenda embarcada do idioma desejado marcada **Completa**.
 
-A primeira extração pode levar minutos. **Previa parcial** é opcional e contém só o começo; não cresce automaticamente enquanto está selecionada.
+A primeira extração pode levar minutos. O addon oferece a faixa completa e aguarda o preparo terminar. Uma prévia já carregada em uma versão anterior não cresce sozinha: selecione **Completa** uma vez ou reabra o vídeo.
 
 Não publique o link do manifesto no catálogo da comunidade. Quem tiver sua chave poderá acessar as legendas preparadas e o status desta instalação.
 

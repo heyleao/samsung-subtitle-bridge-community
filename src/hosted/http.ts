@@ -72,8 +72,8 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
         if (!service.state.permitted(user.id, caption[2]!)) return send(403, { error: 'caption_not_authorized' });
         const started = performance.now();
         const result = await sendSubtitleResponse(request, response, {
-          wait: () => service.caption(user, caption[1]!, caption[2]!, !!caption[3]), maxWaitMs: 390000,
-          onDownload: () => service.state.record(user.id, caption[3] ? 'delivery_preview' : 'delivery_complete', performance.now() - started),
+          wait: () => service.caption(user, caption[1]!, caption[2]!), maxWaitMs: 390000,
+          onDownload: () => service.state.record(user.id, 'delivery_complete', performance.now() - started),
         });
         if (request.method === 'GET' && result !== 'sent') service.state.record(user.id, 'delivery_error', performance.now() - started);
         return;

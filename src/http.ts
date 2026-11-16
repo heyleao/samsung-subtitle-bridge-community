@@ -128,7 +128,8 @@ export function createAddonServer(config: Config, addon = createAddon(config)) {
         activeDownloads++;
         try {
           return await sendSubtitleResponse(request, response, {
-            wait: () => preview ? addon.store.waitPreview(key, ticket!) : addon.store.wait(key, ticket),
+            // Older clients may retain preview URLs; never return a finite prefix as a full track.
+            wait: () => addon.store.wait(key, ticket),
             onDownload: () => { addon.status.downloads++; },
           });
         } finally { activeDownloads--; }
