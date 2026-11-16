@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { discoverTracks, extractTrack } from './extractor.js';
 import { Engine } from './engine.js';
 import { trackTicket, verifyTicket } from './identity.js';
-import { cleanSrt } from './srt.js';
+import { playableSrt as cleanSrt } from './srt.js';
 import type { Config, MediaFile, SubtitleTrack } from './types.js';
 import { SafeError } from './types.js';
 
@@ -153,6 +153,7 @@ export class SubtitleStore {
     return tracked;
   }
   private async save(key: string, text: string, preview = false) {
+    text = cleanSrt(text);
     await mkdir(this.config.cacheDirectory, { recursive: true });
     const path = join(this.config.cacheDirectory, `${key}${preview ? '.preview' : ''}.srt`);
     await writeFile(path + '.part', text, { mode: 0o600 });
