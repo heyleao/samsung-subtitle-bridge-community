@@ -6,7 +6,7 @@ import { sendSubtitleResponse } from '../subtitle-response.js';
 import { PublicRegistration, registrationPage, registrationScript, registrationPrivacy } from './registration.js';
 
 const manifest = {
-  id: 'org.covil.samsung-subtitle-bridge.hosted', version: '0.4.0-rc.2', name: 'Hospedado - Samsung Subtitle Bridge',
+  id: 'org.covil.samsung-subtitle-bridge.hosted', version: '0.4.0-rc.3', name: 'Hospedado - Samsung Subtitle Bridge',
   description: 'Embedded text subtitles for Samsung TVs. No TV IP or paid debrid required.',
   resources: ['subtitles'], types: ['movie', 'series'], catalogs: [],
   behaviorHints: { configurable: true, configurationRequired: false },
