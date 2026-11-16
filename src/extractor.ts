@@ -5,6 +5,8 @@ import { createRangeFetch, mediaUrl } from './engine.js';
 import { SubtitleCheckpoint } from './checkpoint.js';
 import { subtitleLanguage } from './languages.js';
 import { cleanSrt } from './srt.js';
+import { captionReadPlan } from './caption-plan.js';
+import { verifiedClusterHeaders } from './cluster-headers.js';
 import type { Config, MediaFile, SubtitleTrack } from './types.js';
 import { SafeError } from './types.js';
 
@@ -82,6 +84,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   const checkpoint = await SubtitleCheckpoint.load(config, identity, entries.length, track.trackNumber);
   const resumedEntries = checkpoint.completed;
   const pending = entries.map((_, index) => index).filter(index => !checkpoint.get(index));
+  const jobs = captionReadPlan(entries, pending);
   const numbers = new Set([track.trackNumber]);
   const previewSteps = [24, 80, 200];
   let previewStep = 0;
@@ -99,17 +102,24 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   let next = 0, completed = checkpoint.completed;
   let firstError: unknown;
   const clusterHeaders = new Map<number, Promise<number>>();
+  const headerIdentity = createHash('sha256').update(JSON.stringify([
+    config.engineUrl, file.engine, file.index, file.size, segment.segmentDataOffset,
+    segment.info.timestampScale, descriptors.map(track => [track.number, track.fingerprint]),
+  ])).digest('hex');
   const headerReader = reader.fork(0);
   progress?.(completed, entries.length);
   async function worker(index: number) {
     try {
     // RangeReader has one mutable read-ahead window; large files need one per worker.
     const workerReader = index === 0 || reader.size <= 256 * 1024 ? reader : reader.fork(4096);
-    while (next < pending.length) {
+    while (next < jobs.length) {
       signal.throwIfAborted();
-      const ordinal = pending[next++]!;
+      const group = jobs[next++]!;
+      const ordinal = group[0]!;
       const entry = entries[ordinal]!;
       let header = clusterHeaders.get(entry.clusterPosition);
+      const verifiedWidth = verifiedClusterHeaders.get(headerIdentity, entry.clusterPosition);
+      if (!header && verifiedWidth !== undefined) { header = Promise.resolve(verifiedWidth); clusterHeaders.set(entry.clusterPosition, header); }
       if (!header) {
         const clusterStart = segment.segmentDataOffset + entry.clusterPosition;
         const bytes = entry.relativePosition! <= 16 * 1024
@@ -123,13 +133,18 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
         clusterHeaders.set(entry.clusterPosition, header);
       }
       const clusterHeaderSize = await header;
-      // One indexed caption per read prevents the upstream batch heuristic from reading intervening video.
-      const blocks = await readTargetedBlocks(workerReader, segment.segmentDataOffset, [entry], numbers, segment.info.timestampScale, 1, undefined, { clusterHeaderSize, clusterPosition: entry.clusterPosition });
+      const selected = group.map(ordinal => entries[ordinal]!);
+      const blocks = await readTargetedBlocks(workerReader, segment.segmentDataOffset, selected, numbers, segment.info.timestampScale, 1, undefined, { clusterHeaderSize, clusterPosition: entry.clusterPosition });
       signal.throwIfAborted();
-      checkpoint.put(ordinal, blocks);
-      updatePreview();
-      progress?.(++completed, entries.length);
-      if (completed % 16 === 0) await checkpoint.save();
+      if (blocks.length !== group.length || blocks.some((block, index) => !numbers.has(block.trackNumber) || block.timestampMs !== selected[index]!.time * (segment.info.timestampScale / 1000000))) throw new SafeError('subtitle_block_missing');
+      // Share a header only after the corresponding indexed subtitle blocks passed validation.
+      verifiedClusterHeaders.put(headerIdentity, entry.clusterPosition, clusterHeaderSize);
+      for (const [index, ordinal] of group.entries()) {
+        checkpoint.put(ordinal, [blocks[index]!]);
+        updatePreview();
+        progress?.(++completed, entries.length);
+        if (completed % 16 === 0) await checkpoint.save();
+      }
     }
     } catch (error) {
       firstError ??= error;
@@ -139,7 +154,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   }
   const readers = config.subtitleReaders ?? 8;
   if (!Number.isInteger(readers) || readers < 1 || readers > 8) throw new SafeError('invalid_reader_limit');
-  await Promise.allSettled(Array.from({ length: Math.min(readers, pending.length) }, (_, index) => worker(index)));
+  await Promise.allSettled(Array.from({ length: Math.min(readers, jobs.length) }, (_, index) => worker(index)));
   await previewWriting;
   if (checkpoint.completed) await checkpoint.save();
   if (firstError) throw firstError;
