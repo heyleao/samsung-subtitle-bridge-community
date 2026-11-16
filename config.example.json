@@ -1,0 +1,11 @@
+{
+  "engineUrl": "http://192.168.1.2:11470/",
+  "publicBaseUrl": "https://subtitles.example.com/",
+  "bindHost": "0.0.0.0",
+  "port": 7019,
+  "allowedClients": ["172.30.42.1", "127.0.0.1", "::1"],
+  "token": "GENERATE_32_RANDOM_BYTES_AS_HEX_DO_NOT_REUSE_AN_EXAMPLE_KEY",
+  "cacheDirectory": "/data/subtitles",
+  "ffmpegPath": "/usr/bin/ffmpeg",
+  "supportUrl": "https://buymeacoffee.com/hey_leao"
+}

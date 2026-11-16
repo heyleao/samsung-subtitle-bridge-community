@@ -1,0 +1,59 @@
+# Samsung Subtitle Bridge
+
+Legendas embarcadas para o Stremio original nas TVs Samsung, entregues como arquivos SRT externos. Sem modificar o aplicativo nem o firmware da TV.
+
+[English](../README.md) | [Instalar com Docker](INSTALL.pt-BR.md) | [Resolver problemas](TROUBLESHOOTING.pt-BR.md)
+
+<a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Apoie o Samsung Subtitle Bridge no Buy Me a Coffee" width="240"></a>
+
+## O que ele faz
+
+- Extrai faixas de texto ASS, SSA, SRT e WebVTT de arquivos MKV compatíveis.
+- Mostra os idiomas que realmente existem no arquivo; não traduz legendas.
+- Converte o texto em SRT, remove códigos de formatação incompatíveis e guarda o resultado para reutilização.
+- Preserva o Stremio original, sua conta e os outros addons.
+
+**Beta para instalação própria.** A reprodução em português foi confirmada em uma TV Samsung. A compatibilidade depende do arquivo e do player; nem todo MKV é suportado.
+
+## Antes de começar
+
+Você precisa de um servidor Linux com Docker Compose, um endereço HTTPS confiável acessível pela TV e acesso desse servidor ao serviço de streaming do Stremio que contém o vídeo exato em reprodução.
+
+**Não é um provedor independente de legendas.** Instalar apenas o manifesto não basta: o bridge precisa alcançar a origem do vídeo. Cada instalação se conecta a um serviço de streaming configurado. Não exponha esse serviço de streaming à internet.
+
+O container fornecido tem limites de 0,5 CPU e 384 MiB de RAM. Isso não é uma recomendação de tamanho da VM nem garantia de capacidade para um serviço público. Não utiliza GPU nem converte o vídeo.
+
+## Comece aqui
+
+1. [Instale o serviço com Docker](INSTALL.pt-BR.md).
+2. Abra sua página privada de instalação e instale o addon no Stremio do computador.
+3. Use a mesma conta no Stremio da TV e sincronize os addons.
+4. Reabra o vídeo e selecione a legenda embarcada do idioma desejado marcada **Completa**.
+
+Guarde o link de instalação. Ele contém uma chave de acesso e não deve ser enviado ao catálogo público nem aparecer em fotos ou chamados de suporte.
+
+## Completa ou prévia?
+
+- **Completa:** toda a faixa extraída. Recomendada para assistir normalmente.
+- **Previa parcial:** apenas o começo já extraído, enquanto o restante é preparado.
+
+A primeira extração pode levar minutos, conforme a origem. Os resultados já preparados carregam muito mais rápido. A prévia que a TV já abriu não cresce sozinha: selecione a completa quando estiver pronta.
+
+## Limitações atuais
+
+- O MKV precisa ter um índice direto de legendas. Arquivos sem esse índice ainda não são suportados.
+- Somente legendas de texto; sem PGS/VobSub, OCR ou tradução.
+- Fontes, animações, estilos avançados e posicionamento ASS não são preservados no SRT.
+- O player original pode exigir selecionar a legenda novamente após o preparo.
+- Ainda não há um serviço público compartilhado. Cada instalação própria precisa de configuração e chave individuais.
+
+## Ajuda e apoio
+
+- [Instalação, atualização e reversão](INSTALL.pt-BR.md)
+- [Problemas comuns](TROUBLESHOOTING.pt-BR.md)
+- [Desenvolvimento e segurança, em inglês](DEVELOPMENT.md)
+- [Relatar um problema](https://github.com/heyleao/samsung-subtitle-bridge-community/issues), sem links privados, dados da conta ou vídeos protegidos por direitos autorais.
+
+O [Buy Me a Coffee](https://buymeacoffee.com/hey_leao) ajuda na manutenção e na futura hospedagem. O apoio é opcional e não libera recursos exclusivos.
+
+Código disponibilizado sob a licença [MIT](../LICENSE), preservando as licenças dos componentes de terceiros. Projeto independente, sem vínculo com Samsung ou Stremio. Utilize somente conteúdo que você tem autorização para acessar.

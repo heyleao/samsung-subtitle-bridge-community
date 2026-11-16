@@ -1,0 +1,152 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { RangeReader, parseSegment, parseTracks, parseCues, parseElementHeader, readTargetedBlocks, assembleSubtitle, getSubtitleFormat } from '@covil/mkv-core';
+import { createRangeFetch, mediaUrl } from './engine.js';
+import { SubtitleCheckpoint } from './checkpoint.js';
+import { subtitleLanguage } from './languages.js';
+import { cleanSrt } from './srt.js';
+import type { Config, MediaFile, SubtitleTrack } from './types.js';
+import { SafeError } from './types.js';
+
+export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath: string): Promise<string> {
+  if (!['ass', 'ssa', 'srt', 'vtt'].includes(format) || data.length > 4 * 1024 * 1024) throw new SafeError('invalid_subtitle_input');
+  const inputFormat = format === 'ssa' ? 'ass' : format === 'vtt' ? 'webvtt' : format;
+  return new Promise((resolve, reject) => {
+    const process = execFile(ffmpegPath, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-f', inputFormat, '-i', 'pipe:0', '-map', '0:s:0', '-f', 'srt', 'pipe:1'], { timeout: 15000, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
+      if (error) return reject(new SafeError('subtitle_conversion_failed'));
+      if (!stdout.includes(' --> ') || Buffer.byteLength(stdout) > 4 * 1024 * 1024) return reject(new SafeError('empty_subtitle_result'));
+      resolve(cleanSrt(stdout));
+    });
+    process.stdin?.on('error', () => {});
+    process.stdin?.end(data);
+  });
+}
+
+async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
+  const url = mediaUrl(config.engineUrl, file);
+  const range = createRangeFetch(url, signal, fetch, file.size);
+  const reader = new RangeReader(url, { allowFullDownload: false, fetch: range.fetch, readAheadSize: 4096 });
+  await reader.init();
+  if (reader.size !== file.size) throw new SafeError('media_size_changed');
+  const segment = await parseSegment(reader);
+  const trackEntry = segment.seekEntries.find(e => e.id === 0x1654ae6b);
+  const cueEntry = segment.seekEntries.find(e => e.id === 0x1c53bb6b);
+  if (!trackEntry || !cueEntry) throw new SafeError('indexed_subtitles_required');
+  const tracks = (await parseTracks(reader, segment.segmentDataOffset, trackEntry.position))
+    .filter(t => ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codecId));
+  if (tracks.length > 32 || new Set(tracks.map(t => t.trackNumber)).size !== tracks.length) throw new SafeError('subtitle_track_budget');
+  const allCues = await parseCues(reader, segment.segmentDataOffset, cueEntry.position);
+  const descriptors: SubtitleTrack[] = [];
+  for (const track of tracks) {
+    if (!Number.isSafeInteger(track.trackNumber) || track.trackNumber < 1 || (track.language?.length || 0) > 80) continue;
+    const entries = allCues.filter(c => c.track === track.trackNumber);
+    if (!entries.length || entries.length > 3000 || entries.some(c => c.relativePosition === undefined)) continue;
+    const language = subtitleLanguage(track.language);
+    const brazil = language.code === 'por' && /brazil|brasil|pt.?br/i.test(track.trackName || '');
+    descriptors.push({ number: track.trackNumber, codec: track.codecId, language: track.language || 'und', lang: language.code,
+      label: `${brazil ? 'Portugues (Brasil)' : language.label} - embarcada #${track.trackNumber}`,
+      fingerprint: createHash('sha256').update(track.codecPrivate || new Uint8Array())
+        .update(JSON.stringify([track.codecId, track.language, segment.info.timestampScale, entries])).digest('hex') });
+  }
+  return { url, range, reader, segment, tracks, allCues, descriptors };
+}
+
+export async function discoverTracks(file: MediaFile, config: Config): Promise<SubtitleTrack[]> {
+  const result = await openIndex(file, config, AbortSignal.timeout(20000));
+  return result.descriptors;
+}
+
+export async function extractPortuguese(file: MediaFile, config: Config, progress?: (completed: number, total: number) => void) {
+  return extractTrack(file, config, undefined, progress);
+}
+
+export async function extractTrack(file: MediaFile, config: Config, expected?: SubtitleTrack, progress?: (completed: number, total: number) => void, preview?: (text: string) => Promise<void>) {
+  const started = performance.now();
+  const url = mediaUrl(config.engineUrl, file);
+  const cancellation = new AbortController();
+  const signal = AbortSignal.any([AbortSignal.timeout(300000), cancellation.signal]);
+  try {
+  const { range, reader, segment, tracks: allTracks, allCues, descriptors } = await openIndex(file, config, signal);
+  const tracks = expected ? allTracks : allTracks.filter(t => subtitleLanguage(t.language).code === 'por');
+  const track = expected ? tracks.find(t => t.trackNumber === expected.number) : tracks.find(t => /brazil|brasil|pt.?br/i.test(t.trackName || '') || /-br$/i.test(t.language || '')) || tracks[0];
+  if (!track) throw new SafeError(expected ? 'subtitle_track_absent' : 'portuguese_track_absent');
+  if (expected && !descriptors.some(d => d.number === expected.number && d.codec === expected.codec && d.fingerprint === expected.fingerprint && d.language === expected.language)) throw new SafeError('subtitle_identity_changed');
+  const entries = allCues.filter(c => c.track === track.trackNumber);
+  if (entries.some((entry, index) => index > 0 && entry.time < entries[index - 1]!.time)) throw new SafeError('subtitle_index_order');
+  if (!entries.length || entries.some(c => c.relativePosition === undefined)) throw new SafeError('direct_subtitle_index_required');
+  if (entries.length > 3000) throw new SafeError('subtitle_index_budget');
+  const fingerprint = createHash('sha256').update(track.codecPrivate || new Uint8Array()).update(JSON.stringify(entries)).digest('hex');
+  const identity = JSON.stringify([config.engineUrl, file.engine, file.index, file.size, track.trackNumber, track.codecId, fingerprint]);
+  const checkpoint = await SubtitleCheckpoint.load(config, identity, entries.length, track.trackNumber);
+  const resumedEntries = checkpoint.completed;
+  const pending = entries.map((_, index) => index).filter(index => !checkpoint.get(index));
+  const numbers = new Set([track.trackNumber]);
+  const previewSteps = [24, 80, 200];
+  let previewStep = 0;
+  let previewWriting: Promise<void> = Promise.resolve();
+  function updatePreview() {
+    if (!preview || previewStep >= previewSteps.length) return;
+    const blocks = checkpoint.prefixBlocks();
+    if (blocks.length < previewSteps[previewStep]! || checkpoint.completed === entries.length) return;
+    previewStep++;
+    // At most three conversions, never expose noncontiguous or unparsed blocks.
+    previewWriting = previewWriting.then(async () => {
+      await preview(await convertToSrt(assembleSubtitle(track!, blocks), getSubtitleFormat(track!.codecId), config.ffmpegPath));
+    }).catch(() => {});
+  }
+  let next = 0, completed = checkpoint.completed;
+  let firstError: unknown;
+  const clusterHeaders = new Map<number, Promise<number>>();
+  const headerReader = reader.fork(0);
+  progress?.(completed, entries.length);
+  async function worker(index: number) {
+    try {
+    // RangeReader has one mutable read-ahead window; large files need one per worker.
+    const workerReader = index === 0 || reader.size <= 256 * 1024 ? reader : reader.fork(4096);
+    while (next < pending.length) {
+      signal.throwIfAborted();
+      const ordinal = pending[next++]!;
+      const entry = entries[ordinal]!;
+      let header = clusterHeaders.get(entry.clusterPosition);
+      if (!header) {
+        const clusterStart = segment.segmentDataOffset + entry.clusterPosition;
+        const bytes = entry.relativePosition! <= 16 * 1024
+          ? workerReader.read(clusterStart, entry.relativePosition! + 12 + 4096)
+          : headerReader.read(clusterStart, 16);
+        header = bytes.then(bytes => {
+          const element = parseElementHeader(bytes, 0);
+          if (element.id !== 0x1f43b675) throw new SafeError('invalid_cluster_header');
+          return element.dataOffset;
+        });
+        clusterHeaders.set(entry.clusterPosition, header);
+      }
+      const clusterHeaderSize = await header;
+      // One indexed caption per read prevents the upstream batch heuristic from reading intervening video.
+      const blocks = await readTargetedBlocks(workerReader, segment.segmentDataOffset, [entry], numbers, segment.info.timestampScale, 1, undefined, { clusterHeaderSize, clusterPosition: entry.clusterPosition });
+      signal.throwIfAborted();
+      checkpoint.put(ordinal, blocks);
+      updatePreview();
+      progress?.(++completed, entries.length);
+      if (completed % 16 === 0) await checkpoint.save();
+    }
+    } catch (error) {
+      firstError ??= error;
+      cancellation.abort(error);
+      throw error;
+    }
+  }
+  await Promise.allSettled(Array.from({ length: Math.min(8, pending.length) }, (_, index) => worker(index)));
+  await previewWriting;
+  if (checkpoint.completed) await checkpoint.save();
+  if (firstError) throw firstError;
+  const blocks = checkpoint.blocks();
+  blocks.sort((a, b) => a.timestampMs - b.timestampMs);
+  const data = assembleSubtitle(track, blocks);
+  const text = await convertToSrt(data, getSubtitleFormat(track.codecId), config.ffmpegPath);
+  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, cues: (text.match(/ --> /g) || []).length };
+  } catch (error) {
+    cancellation.abort(error);
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new SafeError('extraction_timeout');
+    throw error;
+  }
+}

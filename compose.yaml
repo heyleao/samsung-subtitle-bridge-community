@@ -1,0 +1,43 @@
+services:
+  addon:
+    image: ${SSB_IMAGE:-samsung-subtitle-bridge:local}
+    build:
+      context: .
+      target: runtime
+    container_name: samsung-subtitle-bridge
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.5
+    mem_limit: 384m
+    pids_limit: 96
+    ports:
+      - "127.0.0.1:17019:7019"
+    volumes:
+      - ./private/config.json:/run/secrets/addon_config.json:ro
+      - ./state:/data
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=1000
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:7019/health.json').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
+    networks: [addon]
+networks:
+  addon:
+    name: samsung-subtitle-bridge
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.42.0/28
+          gateway: 172.30.42.1

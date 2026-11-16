@@ -1,0 +1,9 @@
+{
+  "name": "@covil/mkv-core",
+  "version": "1.0.1-local.1",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "exports": { ".": { "types": "./dist/core.d.ts", "import": "./dist/core.js" } },
+  "upstream": { "repository": "https://github.com/cryguy/mkv-subtitle-extractor", "commit": "dbe77e997de9d305d2b45b237352a3dec51b5bb5", "changes": "Original source modules preserved; core.ts only exposes existing parsing functions" }
+}

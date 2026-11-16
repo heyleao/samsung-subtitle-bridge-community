@@ -1,0 +1,29 @@
+{
+  "name": "stremio-embedded-pt",
+  "version": "0.3.2",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p vendor/mkv-core/tsconfig.json && tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/src/server.js",
+    "prepare-media": "node dist/src/prepare.js"
+  },
+  "dependencies": {
+    "@covil/mkv-core": "file:vendor/mkv-core",
+    "iso-639-3": "3.0.1",
+    "stremio-addon-sdk": "1.6.10"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2"
+  },
+  "overrides": {
+    "path-to-regexp": "0.1.13",
+    "tmp": "0.2.7"
+  }
+}
