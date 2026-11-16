@@ -30,9 +30,6 @@ export function createAddon(config: Config, engine = new Engine(config.engineUrl
       const key = store.key(file);
       request.mediaKey = key;
       const tracks = await store.tracks(file);
-      const preferred = tracks.find(t => t.lang === 'por' && /Brasil/.test(t.label)) || tracks.find(t => t.lang === 'por');
-      // Prewarm only the existing Portuguese preference, never every available language.
-      if (preferred) void store.prepare(file, preferred).catch(() => {});
       request.outcome = tracks.length ? 'matched' : 'no_supported_tracks';
       return { subtitles: tracks.map(track => {
         const { key: trackKey, ticket } = trackTicket(file, track, config);

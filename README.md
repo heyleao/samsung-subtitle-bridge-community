@@ -36,6 +36,8 @@ Keep your installation URL private. It contains an access key; never submit a pe
 
 The regular subtitle list offers only **Completa**, the complete extracted track. A first extraction can still take minutes; cached results are much faster. A request waits for the full track instead of returning a prefix that ends during playback.
 
+Listing languages reads media metadata only; it does not start caption extraction. Extraction begins when the player requests the selected track. Only that track is prepared, with no automatic Portuguese pre-extraction. A complete cached track is reused without extracting it again. The addon sees subtitle requests, not remote-control clicks; the player's own automatic language selection can also request a track.
+
 Older preview URLs remain valid but now wait for the same complete track. A partial subtitle already loaded by the player cannot be replaced by changing the server: select **Completa** once or reopen the video. This is not live/incremental subtitle rendering and does not require a modified Stremio client.
 
 ## Current Limits

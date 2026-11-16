@@ -36,6 +36,8 @@ Guarde o link de instalação. Ele contém uma chave de acesso e não deve ser e
 
 A lista normal oferece somente **Completa**, com toda a faixa extraída. A primeira extração ainda pode levar minutos; o cache é muito mais rápido. A requisição aguarda a faixa inteira, em vez de entregar um começo que termine no meio da reprodução.
 
+Listar idiomas lê somente os metadados do vídeo, sem extrair legendas. A extração começa quando o player solicita a faixa selecionada. Somente essa faixa é preparada, sem antecipar português. Se estiver completa no cache, ela é reutilizada. O addon recebe pedidos de legenda, não os cliques do controle; a seleção automática de idioma do player também pode solicitar uma faixa.
+
 Os links antigos de prévia continuam válidos, mas passam a aguardar a mesma faixa completa. Uma prévia já carregada na TV não pode ser substituída pelo servidor: selecione **Completa** uma vez ou reabra o vídeo. Isso não é legenda incremental ao vivo e não exige alterar o Stremio original.
 
 ## Limitações atuais

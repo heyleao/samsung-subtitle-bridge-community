@@ -96,14 +96,12 @@ export class HostedService {
       });
     }
     const tracks = catalog.tracks;
-    const preferred = tracks.find(t => t.lang === user.languages[0] && /Brasil/.test(t.label)) || tracks.find(t => t.lang === user.languages[0]) || tracks[0];
     const subtitles = tracks.map(track => {
       const caption = trackTicket(catalog!.file, track, this.config).key;
       this.state.grant(user.id, caption);
       const full = { id: `ssb-${track.lang}-${caption}`, lang: track.lang, label: 'Hospedado: ' + track.label + ' - Completa', url: new URL(`/${token}/subtitle/${key}/${caption}.srt`, this.config.publicBaseUrl).toString() };
       return full;
     });
-    if (preferred) void this.prepare(user, key, catalog, preferred).catch(() => {});
     return { subtitles, cacheMaxAge: 0 };
   }
   private async prepare(user: Installation, catalogKey: string, catalog: Catalog, track: SubtitleTrack): Promise<string> {
