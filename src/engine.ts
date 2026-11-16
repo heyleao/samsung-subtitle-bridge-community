@@ -1,5 +1,6 @@
 import type { MediaFile, SubtitleExtra } from './types.js';
 import { SafeError } from './types.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export async function boundedBody(response: Response, limit: number): Promise<Uint8Array> {
   if (!response.body) throw new SafeError('empty_response');
@@ -58,7 +59,13 @@ export class Engine {
   private loading?: Promise<MediaFile[]>;
   private readonly hashes = new Map<string, Promise<string>>();
   private hashing = 0;
-  constructor(public readonly url: string, private readonly fetcher: typeof fetch = fetch) {}
+  constructor(public readonly url: string, private readonly fetcher: typeof fetch = fetch, private readonly mode: 'stremio' | 'torrent' = 'stremio') {}
+  async release(): Promise<void> {
+    if (this.mode !== 'torrent') return;
+    const response = await this.fetcher(new URL('/retire', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000) });
+    if (!response.ok) { await response.body?.cancel(); throw new SafeError('torrent_release_failed'); }
+    await response.body?.cancel(); this.inventory = undefined;
+  }
   async files(): Promise<MediaFile[]> {
     if (this.inventory && this.inventory.until > Date.now()) return this.inventory.value;
     if (this.loading) return this.loading;
@@ -71,7 +78,21 @@ export class Engine {
     })().finally(() => { this.loading = undefined; });
     return this.loading;
   }
-  async resolve(extra: SubtitleExtra): Promise<MediaFile> {
+  async resolve(extra: SubtitleExtra, context?: { type: string; id: string }): Promise<MediaFile> {
+    if (this.mode === 'torrent') {
+      if (!context) throw new SafeError('media_context_required');
+      const response = await this.fetcher(new URL('/resolve', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(100000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...context, extra }) });
+      if (!response.ok) {
+        const known = new Set(['source_provider_unavailable', 'exact_source_not_found', 'ambiguous_source', 'source_identity_mismatch', 'source_fingerprint_mismatch', 'source_verification_timeout', 'media_piece_cache_budget', 'torrent_metadata_budget', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'torrent_backend_unavailable', 'engine_recovery_required', 'resolution_busy']);
+        let code = 'torrent_source_unavailable';
+        try {
+          const body = JSON.parse(Buffer.from(await boundedBody(response, 1024)).toString('utf8'));
+          if (known.has(body?.error)) code = body.error;
+        } catch { /* Keep unexpected upstream diagnostics private. */ }
+        throw new SafeError(code);
+      }
+      this.inventory = { until: Date.now() + 500, value: parseFiles(JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8'))) };
+    }
     const files = await this.files();
     let original: unknown;
     try { return chooseFile(files, extra); }
@@ -120,7 +141,9 @@ export function openSubtitlesHash(head: Buffer, tail: Buffer, size: number): str
   return BigInt.asUintN(64, sum).toString(16).padStart(16, '0');
 }
 
-export function createRangeFetch(expectedUrl: string, signal: AbortSignal, fetcher: typeof fetch = fetch, expectedSize?: number) {
+export function createRangeFetch(expectedUrl: string, signal: AbortSignal, fetcher: typeof fetch = fetch, expectedSize?: number, options: { attempts?: number; timeoutMs?: number } = {}) {
+  const attempts = options.attempts ?? 1, timeoutMs = options.timeoutMs ?? 20000;
+  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 3 || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw new SafeError('invalid_range_policy');
   const stats = { bytes: 0, requests: 0 };
   const guarded: typeof fetch = async (input, init = {}) => {
     const target = input instanceof Request ? input.url : String(input);
@@ -128,15 +151,26 @@ export function createRangeFetch(expectedUrl: string, signal: AbortSignal, fetch
     const match = new Headers(init.headers).get('range')?.match(/^bytes=(\d+)-(\d+)$/);
     if (!match) throw new SafeError('bounded_range_required');
     const start = Number(match[1]), end = Number(match[2]), size = end - start + 1;
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || size < 1 || size > 8 * 1024 * 1024 || stats.bytes + size > 64 * 1024 * 1024 || ++stats.requests > 2000) throw new SafeError('extraction_budget');
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || size < 1 || size > 8 * 1024 * 1024) throw new SafeError('extraction_budget');
+    for (let attempt = 0; attempt < attempts; attempt++) {
+    signal.throwIfAborted();
+    if (stats.bytes + size > 64 * 1024 * 1024 || ++stats.requests > 2000) throw new SafeError('extraction_budget');
     stats.bytes += size;
-    const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
+    try {
+    const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
+    if (response.status >= 500 && attempt + 1 < attempts) { await response.body?.cancel(); await delay(500 * (attempt + 1), undefined, { signal }); continue; }
     const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
     if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) > end || Number(range[2]) < start) { await response.body?.cancel(); throw new SafeError('invalid_partial_response'); }
     if (expectedSize !== undefined && Number(range[3]) !== expectedSize) { await response.body?.cancel(); throw new SafeError('media_size_changed'); }
     const bytes = await boundedBody(response, size);
     if (bytes.length !== Number(range[2]) - start + 1) throw new SafeError('truncated_partial_response');
     return new Response(bytes as BodyInit, { status: 206, headers: response.headers });
+    } catch (error) {
+      if (signal.aborted || attempt + 1 >= attempts || !(error instanceof Error) || !['TypeError', 'TimeoutError', 'AbortError'].includes(error.name)) throw error;
+      await delay(500 * (attempt + 1), undefined, { signal });
+    }
+    }
+    throw new SafeError('range_upstream_unavailable');
   };
   return { fetch: guarded, stats };
 }

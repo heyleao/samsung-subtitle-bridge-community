@@ -8,6 +8,8 @@ export function validateConfig(input: Config): Config {
   const engine = new URL(input.engineUrl);
   const base = new URL(input.publicBaseUrl);
   if (!['http:', 'https:'].includes(engine.protocol) || !isIP(engine.hostname) || engine.username || engine.password || engine.search || engine.hash || engine.pathname !== '/') throw new SafeError('invalid_engine_config');
+  if (input.engineMode !== undefined && !['stremio', 'torrent'].includes(input.engineMode)) throw new SafeError('invalid_engine_mode');
+  if (input.engineMode === 'torrent' && engine.origin !== 'http://127.0.0.1:11470') throw new SafeError('local_torrent_engine_required');
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/') throw new SafeError('invalid_public_base');
   if (!isIP(input.bindHost) || !Number.isInteger(input.port) || input.port < 1024 || input.port > 65535) throw new SafeError('invalid_listener');
   if (!Array.isArray(input.allowedClients) || !input.allowedClients.length || input.allowedClients.some(ip => !isIP(ip))) throw new SafeError('invalid_clients');

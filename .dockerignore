@@ -4,6 +4,9 @@
 !package.json
 !package-lock.json
 !tsconfig.json
+!tsconfig.torrent.json
+!torrent-engine/
+!torrent-engine/**
 !src/
 !src/**
 !vendor/

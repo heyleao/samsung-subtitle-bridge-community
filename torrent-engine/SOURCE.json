@@ -1,0 +1,23 @@
+{
+  "upstream": "https://github.com/ikatson/rqbit",
+  "tag": "v9.1.0",
+  "revision": "4309d38769ef93f6ee4f01a1ab147009a197fa8f",
+  "modified": true,
+  "patch": "rqbit-hardening.patch",
+  "features": ["rust-tls", "disable-upload"],
+  "defaultFeatures": false,
+  "target": "aarch64-unknown-linux-musl",
+  "binarySha256": "543d8aba4c81724d8b46ada3fa327d55f99d705ce43a7248a1932a2e9734ca80",
+  "retainSparseStreamingPeers": true,
+  "notifyOnRangeRead": true,
+  "httpApiPausedOption": true,
+  "streamReadAheadBytes": 4096,
+  "resolvedLockfileSha256": "41ebbdcf71c7127349142e0773d12f8c2fe5e8ec8bff7597d0f2b5b58bc2eb72",
+  "toolchainImage": "rust:1-alpine3.23@sha256:3ab858d23f416e4b8b536a89155433da77520c53fa89a34177c754addb278075",
+  "remainingAdvisory": {
+    "id": "RUSTSEC-2026-0293",
+    "package": "ringbuf 0.4.8",
+    "status": "present-not-fixed",
+    "assessment": "The vulnerable case requires a panicking element destructor. librqbit-utp uses SharedRb<Heap<u8>>; u8 has no destructor. The service also leaves uTP disabled. Do not describe the binary audit as clean."
+  }
+}

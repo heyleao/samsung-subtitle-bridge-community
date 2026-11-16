@@ -2,7 +2,7 @@
 
 Embedded subtitles for the original Stremio app on Samsung TVs, delivered as external SRT files. No modified TV app or firmware required.
 
-[Portugues (Brasil)](docs/README.pt-BR.md) | [Install with Docker](docs/INSTALL.md) | [Troubleshooting](docs/TROUBLESHOOTING.md)
+[Portugues (Brasil)](docs/README.pt-BR.md) | [Install with Docker](docs/INSTALL.md) | [Independent mode](docs/HOSTED.md) | [Security](SECURITY.md)
 
 <a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Support Samsung Subtitle Bridge on Buy Me a Coffee" width="240"></a>
 
@@ -19,7 +19,7 @@ Embedded subtitles for the original Stremio app on Samsung TVs, delivered as ext
 
 You need a Linux host with Docker Compose, a trusted HTTPS address reachable by the TV, and access from that host to the Stremio streaming service holding the exact video being watched.
 
-**This is not a standalone subtitle provider.** Installing the manifest alone is not enough: the bridge must reach your video origin. One deployment connects to one configured streaming service. Do not expose that streaming service to the internet.
+The default bridge connects to one configured streaming service. Do not expose that streaming service to the internet. The optional [independent torrent mode](docs/HOSTED.md) does not require a TV IP or paid debrid. It is an experimental, invitation-only deployment for operators, not an open hosted service.
 
 No GPU is needed. The bridge processes subtitle text, not the video.
 
@@ -46,6 +46,14 @@ The first extraction may take minutes, depending on the source. Cached results a
 - ASS styling, fonts, animation and positioning are not preserved in SRT.
 - No guarantee of automatic subtitle refresh in the original player.
 - No shared public hosted service yet. Each self-hosted installation needs its own configuration and key.
+
+## Independent Mode And Privacy
+
+The independent backend is now available as source, with a separate Docker build and [self-hosted instructions](docs/HOSTED.md). It uses one fair worker, bounded storage, separate installation keys and per-installation caption grants. Shared cache is only for matching media; keys, language preferences and permissions are not shared. The private maintainer tests include cross-installation access denial and revocation across restart.
+
+**Security gate:** its native dependency still includes [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293.html). See [the assessment and release limits](SECURITY.md). Public signup is not enabled. Publishing source is not a clean security-audit or public-capacity claim.
+
+Optional operator measurements retain daily aggregates for 14 days: successful deliveries, cache hits, queue and extraction latency. Manifest checks do not count as viewers. No IPs, account credentials, media names or private URLs are included. Metrics stay on the operator's server; this project does not phone home.
 
 ## Help And Contributions
 

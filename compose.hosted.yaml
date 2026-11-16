@@ -1,0 +1,38 @@
+services:
+  hosted:
+    build:
+      context: .
+      target: hosted
+    image: ${SSB_HOSTED_IMAGE:-samsung-subtitle-bridge:hosted-local}
+    container_name: samsung-subtitle-bridge-hosted
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cpus: 1
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 96
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:17020:7019"]
+    volumes:
+      - ./private/hosted.json:/run/secrets/hosted_config.json:ro
+      - ./private/hosted-invite:/run/secrets/hosted_invite:ro
+      - ./hosted-state:/data
+      - ./hosted-pieces:/torrent-cache
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+    networks: [hosted]
+networks:
+  hosted:
+    ipam:
+      config:
+        - subnet: 172.30.43.0/28
+          gateway: 172.30.43.1

@@ -8,6 +8,8 @@ import { cleanSrt } from './srt.js';
 import type { Config, MediaFile, SubtitleTrack } from './types.js';
 import { SafeError } from './types.js';
 
+type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; cues: number; checkpointKey?: string };
+
 export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath: string): Promise<string> {
   if (!['ass', 'ssa', 'srt', 'vtt'].includes(format) || data.length > 4 * 1024 * 1024) throw new SafeError('invalid_subtitle_input');
   const inputFormat = format === 'ssa' ? 'ass' : format === 'vtt' ? 'webvtt' : format;
@@ -24,7 +26,7 @@ export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath:
 
 async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   const url = mediaUrl(config.engineUrl, file);
-  const range = createRangeFetch(url, signal, fetch, file.size);
+  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? { attempts: 3, timeoutMs: 45000 } : {});
   const reader = new RangeReader(url, { allowFullDownload: false, fetch: range.fetch, readAheadSize: 4096 });
   await reader.init();
   if (reader.size !== file.size) throw new SafeError('media_size_changed');
@@ -52,7 +54,7 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
 }
 
 export async function discoverTracks(file: MediaFile, config: Config): Promise<SubtitleTrack[]> {
-  const result = await openIndex(file, config, AbortSignal.timeout(20000));
+  const result = await openIndex(file, config, AbortSignal.timeout(config.engineMode === 'torrent' ? 90000 : 20000));
   return result.descriptors;
 }
 
@@ -60,7 +62,7 @@ export async function extractPortuguese(file: MediaFile, config: Config, progres
   return extractTrack(file, config, undefined, progress);
 }
 
-export async function extractTrack(file: MediaFile, config: Config, expected?: SubtitleTrack, progress?: (completed: number, total: number) => void, preview?: (text: string) => Promise<void>) {
+export async function extractTrack(file: MediaFile, config: Config, expected?: SubtitleTrack, progress?: (completed: number, total: number) => void, preview?: (text: string) => Promise<void>): Promise<ExtractionResult> {
   const started = performance.now();
   const url = mediaUrl(config.engineUrl, file);
   const cancellation = new AbortController();
@@ -135,7 +137,9 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
       throw error;
     }
   }
-  await Promise.allSettled(Array.from({ length: Math.min(8, pending.length) }, (_, index) => worker(index)));
+  const readers = config.subtitleReaders ?? 8;
+  if (!Number.isInteger(readers) || readers < 1 || readers > 8) throw new SafeError('invalid_reader_limit');
+  await Promise.allSettled(Array.from({ length: Math.min(readers, pending.length) }, (_, index) => worker(index)));
   await previewWriting;
   if (checkpoint.completed) await checkpoint.save();
   if (firstError) throw firstError;
@@ -143,7 +147,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   blocks.sort((a, b) => a.timestampMs - b.timestampMs);
   const data = assembleSubtitle(track, blocks);
   const text = await convertToSrt(data, getSubtitleFormat(track.codecId), config.ffmpegPath);
-  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, cues: (text.match(/ --> /g) || []).length };
+  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, checkpointKey: checkpoint.key, cues: (text.match(/ --> /g) || []).length };
   } catch (error) {
     cancellation.abort(error);
     if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new SafeError('extraction_timeout');

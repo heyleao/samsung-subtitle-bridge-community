@@ -28,6 +28,7 @@ export interface TrackTicket {
 }
 export interface Config {
   engineUrl: string;
+  engineMode?: 'stremio' | 'torrent';
   publicBaseUrl: string;
   bindHost: string;
   port: number;
@@ -36,6 +37,7 @@ export interface Config {
   cacheDirectory: string;
   ffmpegPath: string;
   supportUrl?: string;
+  subtitleReaders?: number;
 }
 export class SafeError extends Error {
   constructor(public readonly code: string) { super(code); }

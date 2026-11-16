@@ -1,0 +1,89 @@
+# Independent Self-Hosting
+
+[Home](../README.md) | [Portugues (Brasil)](HOSTED.pt-BR.md) | [Security](../SECURITY.md)
+
+Experimental operator deployment without a TV IP or paid debrid. The original Stremio application remains unchanged. Open community hosting is **not enabled** while the [native-engine advisory](../SECURITY.md#known-independent-engine-advisory) remains a release gate.
+
+## 1. Prepare
+
+Use Linux ARM64, Docker Compose, storage enforcing Unix permissions, and a trusted HTTPS domain reachable by the TV. ARM64 is the qualified native-backend architecture; others need separate validation. Rust compilation can need more resources than the running container.
+
+The running service is limited to 1 CPU and 1 GiB RAM, with one active extraction. Allow at least 3 GiB for temporary data, plus build, image and backup space. These are resource limits, not a user-capacity guarantee.
+
+```sh
+git clone https://github.com/heyleao/samsung-subtitle-bridge-community.git
+cd samsung-subtitle-bridge-community
+install -d -m 700 private hosted-state hosted-pieces
+cp config.hosted.example.json private/hosted.json
+openssl rand -hex 32 > private/hosted-invite
+openssl rand -hex 32
+```
+
+Edit `private/hosted.json`: set `token` to the last generated key and `publicBaseUrl` to your HTTPS domain. Keep `engineUrl` on loopback; **do not enter a TV IP**. `hosted-invite` is a separate private installation-creation code.
+
+Verify `172.30.43.0/28` does not conflict with your network; otherwise adjust Compose and its gateway in `allowedClients`. These addresses authorize the direct proxy connection, not all viewers.
+
+```sh
+sudo chown -R 1000:1000 private hosted-state hosted-pieces
+sudo chmod 700 private hosted-state hosted-pieces
+sudo chmod 600 private/hosted.json private/hosted-invite
+docker compose -f compose.hosted.yaml build hosted
+docker compose -f compose.hosted.yaml up -d --no-build hosted
+docker compose -f compose.hosted.yaml ps
+curl --fail http://127.0.0.1:17020/health.json
+```
+
+The Docker target builds a fixed rqbit source revision with the included patch and lockfile. It does not use a maintainer's local binary or private image. Qualify this public recipe in your environment; it is not a certified prebuilt release. Do not bypass failed checks.
+
+## 2. Configure HTTPS
+
+Route your domain through the host's proxy to `http://127.0.0.1:17020`. Keep this port private. Never expose ports `11470` or `3030`.
+
+Only publish read requests matching:
+
+```text
+^/[a-f0-9]{64}/(manifest[.]json|subtitles/(movie|series)/.*[.]json|subtitle/[a-f0-9]{64}/[a-f0-9]{64}([.]preview)?[.]srt)$
+```
+
+Keep `/health.json`, `/configure`, `/configure.js` and `/installations` off the public route. Provide a private administrative route for registration. Redact installation paths from proxy logs, disable subtitle buffering/cache and allow at least 400-second origin responses. Other intermediaries may impose their own timeouts. Never bypass TLS checks.
+
+## 3. Install
+
+1. Open `/configure` through the private administrative route, select a language and enter the contents of `private/hosted-invite`.
+2. Open Stremio and confirm installation in the official desktop application.
+3. On the TV, use the same account and synchronize addons.
+4. Reopen the video and choose **Hospedado: … - Completa**.
+
+Each installation receives a separate key. Do not distribute one personal key to every user or submit a keyed manifest to the public catalog. An exact, unambiguous MKV filename is required. ASS/SSA/SRT/WebVTT text is converted, not translated. No OCR, PGS or video transcoding. New subtitles can still take over two minutes when peers are slow. Partial previews do not automatically expand in the original player.
+
+## 4. Measure And Update
+
+Private health reports contain daily aggregates retained for 14 days. Completed HTTP deliveries identify active installations, not unique people or confirmed rendering. Internal tests and external installations are separate; legacy unclassified installations are not presumed external. Metrics stay on your server.
+
+Compare cache hits, queue wait, source resolution, discovery, extraction and delivery separately. Histogram buckets estimate percentile bounds, not exact percentiles. The first byte of a pending response is not subtitle-ready time.
+
+Before updating, preserve the image and make a consistent backup:
+
+```sh
+backup="../ssb-hosted-backups/$(date +%Y%m%d-%H%M%S)"
+sudo install -d -m 700 "$backup"
+docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge-hosted)" samsung-subtitle-bridge:hosted-rollback
+docker compose -f compose.hosted.yaml stop hosted
+sudo tar -czf "$backup/state.tar.gz" private hosted-state compose.hosted.yaml
+sudo gzip -t "$backup/state.tar.gz"
+docker compose -f compose.hosted.yaml start hosted
+```
+
+Test restoration in an isolated directory, never over live state. Backups contain keys and require private or encrypted storage. Do not back up disposable `hosted-pieces` or mount a library/backup directory there.
+
+Review the new release, `git pull --ff-only`, rebuild and run `docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted`. Verify health, HTTPS and actual TV rendering. Server improvements reach clients on subsequent requests; manifest changes may need synchronization and reopening a video. Reinstallation is not normally necessary.
+
+For a compatible image-only rollback preserving current state:
+
+```sh
+SSB_HOSTED_IMAGE=samsung-subtitle-bridge:hosted-rollback docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
+```
+
+Do not restore revoked keys or overwrite recent state with an old backup. Incompatible migrations require a separate recovery plan. Never restart all Docker services or prune volumes, rollback images or backups as part of this update.
+
+[Support the project on Buy Me a Coffee](https://buymeacoffee.com/hey_leao). Donations are optional and do not unlock features.

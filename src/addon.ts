@@ -6,7 +6,7 @@ import { trackTicket } from './identity.js';
 import type { AddonStatus, Config } from './types.js';
 import { SafeError } from './types.js';
 
-export function createAddon(config: Config, engine = new Engine(config.engineUrl), store = new SubtitleStore(config)) {
+export function createAddon(config: Config, engine = new Engine(config.engineUrl, fetch, config.engineMode), store = new SubtitleStore(config)) {
   const status: AddonStatus = {
     requests: 0, downloads: 0, lastRequest: null,
     http: { manifests: 0, rejectedKeys: 0, rejectedClients: 0, rejectedMethods: 0, headRequests: 0,
@@ -26,7 +26,7 @@ export function createAddon(config: Config, engine = new Engine(config.engineUrl
     if (args.extra.filename) request.filenameFingerprint = createHmac('sha256', config.token).update(args.extra.filename.normalize('NFC')).digest('hex');
     status.lastRequest = request;
     try {
-      const file = await engine.resolve(args.extra);
+      const file = await engine.resolve(args.extra, { type: args.type, id: args.id });
       const key = store.key(file);
       request.mediaKey = key;
       const tracks = await store.tracks(file);

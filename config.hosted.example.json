@@ -1,0 +1,12 @@
+{
+  "engineMode": "torrent",
+  "engineUrl": "http://127.0.0.1:11470",
+  "publicBaseUrl": "https://subtitles.example.com",
+  "bindHost": "0.0.0.0",
+  "port": 7019,
+  "allowedClients": ["127.0.0.1", "172.30.43.1"],
+  "token": "",
+  "cacheDirectory": "/data/cache",
+  "ffmpegPath": "/usr/bin/ffmpeg",
+  "supportUrl": "https://buymeacoffee.com/hey_leao"
+}

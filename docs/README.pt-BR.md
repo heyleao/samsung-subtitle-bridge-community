@@ -2,7 +2,7 @@
 
 Legendas embarcadas para o Stremio original nas TVs Samsung, entregues como arquivos SRT externos. Sem modificar o aplicativo nem o firmware da TV.
 
-[English](../README.md) | [Instalar com Docker](INSTALL.pt-BR.md) | [Resolver problemas](TROUBLESHOOTING.pt-BR.md)
+[English](../README.md) | [Instalar com Docker](INSTALL.pt-BR.md) | [Servidor independente](HOSTED.pt-BR.md) | [Segurança](../SECURITY.md)
 
 <a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Apoie o Samsung Subtitle Bridge no Buy Me a Coffee" width="240"></a>
 
@@ -19,7 +19,7 @@ Legendas embarcadas para o Stremio original nas TVs Samsung, entregues como arqu
 
 Você precisa de um servidor Linux com Docker Compose, um endereço HTTPS confiável acessível pela TV e acesso desse servidor ao serviço de streaming do Stremio que contém o vídeo exato em reprodução.
 
-**Não é um provedor independente de legendas.** Instalar apenas o manifesto não basta: o bridge precisa alcançar a origem do vídeo. Cada instalação se conecta a um serviço de streaming configurado. Não exponha esse serviço de streaming à internet.
+O modo padrão usa um serviço de streaming configurado, que deve permanecer privado. O novo [modo independente](HOSTED.pt-BR.md) usa torrent sem IP da TV ou debrid pago. É experimental, voltado a administradores e exige convite; ainda não é um serviço público aberto.
 
 Não precisa de GPU. O bridge processa o texto das legendas, sem converter o vídeo.
 
@@ -48,6 +48,10 @@ A primeira extração pode levar minutos, conforme a origem. Os resultados já p
 - Ainda não há um serviço público compartilhado. Cada instalação própria precisa de configuração e chave individuais.
 
 ## Ajuda e apoio
+
+O código do modo independente está disponível com instalação Docker separada, chaves individuais, permissões por instalação e cache compartilhado somente para a mesma mídia. Os testes privados incluem recusa de acesso entre instalações e revogação persistente de chaves. Há uma [pendência de segurança no motor nativo](../SECURITY.md#known-independent-engine-advisory), que impede tratá-lo como um serviço público aprovado.
+
+As métricas locais guardam agregados por 14 dias e separam testes de uso externo, cache de extração nova e tempo de fila. Não guardam IP, nome do vídeo, credenciais ou links privados. Uma entrega HTTP não comprova reprodução na TV. Não há envio de métricas ao mantenedor.
 
 - [Instalação, atualização e reversão](INSTALL.pt-BR.md)
 - [Problemas comuns](TROUBLESHOOTING.pt-BR.md)

@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, open, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SubtitleBlock } from '@covil/mkv-core';
 import type { Config } from './types.js';
@@ -75,6 +75,7 @@ export class SubtitleCheckpoint {
     } finally { await handle.close(); }
   }
   get completed(): number { return this.rows.size; }
+  get key(): string { return this.identityKey; }
   prefixBlocks(): SubtitleBlock[] {
     const blocks: SubtitleBlock[] = [];
     for (let index = 0; index < this.total; index++) {
@@ -114,4 +115,9 @@ export class SubtitleCheckpoint {
   private signature(payload: string): string {
     return createHmac('sha256', this.config.token).update('checkpoint-content\0' + this.identityKey + '\0' + payload).digest('hex');
   }
+}
+
+export async function discardCompletedCheckpoint(config: Config, key: string) {
+  if (!/^[a-f0-9]{64}$/.test(key)) throw new SafeError('checkpoint_invalid');
+  await unlink(join(config.cacheDirectory, 'checkpoints', key + '.json')).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
 }

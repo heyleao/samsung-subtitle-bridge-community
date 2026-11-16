@@ -104,3 +104,10 @@ Desktop.ini
 /validation-private/
 /.validation-dist/
 /tsconfig.validation.local.json
+
+# Independent runtime state and native build artifacts.
+/hosted-state/
+/hosted-pieces/
+/rqbit-linux-*
+/target/
+*.age
