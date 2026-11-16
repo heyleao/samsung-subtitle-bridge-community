@@ -36,16 +36,33 @@ export class HostedState {
       CREATE TABLE IF NOT EXISTS catalogs (key TEXT PRIMARY KEY, value TEXT NOT NULL, touched INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS grants (owner TEXT NOT NULL, key TEXT NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner,key));
       CREATE TABLE IF NOT EXISTS installation_roles (owner TEXT PRIMARY KEY, role TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS signup_limits (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS signup_challenges (key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS telemetry (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, bucket INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, max_ms INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,bucket));`);
   }
-  createInstallation(languages: string[], role: InstallationRole = 'internal'): { token: string; installation: Installation } {
+  createInstallation(languages: string[], role: InstallationRole = 'internal', limit = 1000): { token: string; installation: Installation } {
     if (!Array.isArray(languages) || !languages.length || languages.length > 8 || languages.some(x => typeof x !== 'string' || !/^[a-z]{3}$/.test(x))) throw new SafeError('invalid_languages');
-    if (Number(this.db.prepare('SELECT count(*) AS n FROM installations').get()!.n) >= 1000) throw new SafeError('installation_capacity');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new SafeError('invalid_installation_limit');
+    if (Number(this.db.prepare('SELECT count(*) AS n FROM installations').get()!.n) >= limit) throw new SafeError('installation_capacity');
     const token = randomBytes(32).toString('hex'), id = randomBytes(16).toString('hex');
     const unique = [...new Set(languages)];
     this.db.prepare('INSERT INTO installations VALUES(?,?,?,?)').run(id, digest(token), JSON.stringify(unique), this.now());
     this.setRole(id, role);
     return { token, installation: { id, languages: unique } };
+  }
+  signupAttempt(key: string) {
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new SafeError('invalid_registration');
+    const window = Math.floor(this.now() / 3600000);
+    this.db.prepare('DELETE FROM signup_limits WHERE window<?').run(window - 24);
+    if (!this.db.prepare('SELECT 1 FROM signup_limits WHERE key=?').get(key) && Number(this.db.prepare('SELECT count(*) AS n FROM signup_limits').get()!.n) >= 4096) throw new SafeError('registration_capacity');
+    this.db.prepare('INSERT INTO signup_limits VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN signup_limits.window=excluded.window THEN signup_limits.count+1 ELSE 1 END,window=excluded.window').run(key, window);
+    if (Number(this.db.prepare('SELECT count FROM signup_limits WHERE key=?').get(key)!.count) > 5) throw new SafeError('registration_rate_limited');
+  }
+  claimChallenge(key: string) {
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new SafeError('invalid_registration');
+    this.db.prepare('DELETE FROM signup_challenges WHERE expires<=?').run(this.now());
+    if (Number(this.db.prepare('SELECT count(*) AS n FROM signup_challenges').get()!.n) >= 4096) throw new SafeError('registration_capacity');
+    if (!this.db.prepare('INSERT OR IGNORE INTO signup_challenges VALUES(?,?)').run(key, this.now() + 600000).changes) throw new SafeError('invalid_registration');
   }
   setRole(owner: string, role: InstallationRole) {
     if (!['internal', 'external'].includes(role) || !this.db.prepare('SELECT 1 FROM installations WHERE id=?').get(owner)) throw new SafeError('invalid_installation_role');
@@ -208,6 +225,8 @@ export class HostedState {
     this.db.prepare('DELETE FROM grants WHERE touched<=?').run(before);
     this.db.prepare('DELETE FROM usage WHERE owner NOT IN (SELECT id FROM installations)').run();
     this.db.prepare('DELETE FROM telemetry WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
+    this.db.prepare('DELETE FROM signup_limits WHERE window<?').run(Math.floor(this.now() / 3600000) - 24);
+    this.db.prepare('DELETE FROM signup_challenges WHERE expires<=?').run(this.now());
     return { removed, bytes };
   }
   stats() { const row = this.db.prepare('SELECT count(*) AS files, coalesce(sum(bytes),0) AS bytes FROM cache').get()!; return { files: Number(row.files), bytes: Number(row.bytes), pinned: this.pins.size }; }

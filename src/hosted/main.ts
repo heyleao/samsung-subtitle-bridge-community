@@ -3,6 +3,7 @@ import { validateConfig } from '../config.js';
 import { openHostedState } from './state.js';
 import { HostedService } from './service.js';
 import { hostedHttp } from './http.js';
+import { PublicRegistration, type RegistrationConfig } from './registration.js';
 
 process.umask(0o077);
 const config = validateConfig(JSON.parse(await readFile(process.env.HOSTED_CONFIG || '/run/secrets/hosted_config.json', 'utf8')));
@@ -10,7 +11,9 @@ const invite = (await readFile(process.env.HOSTED_INVITE_FILE || '/run/secrets/h
 const state = await openHostedState(config.cacheDirectory);
 const service = new HostedService(config, state);
 await service.housekeep();
-const server = hostedHttp(service, invite);
+const registrationConfig: RegistrationConfig | undefined = process.env.HOSTED_REGISTRATION_FILE ? JSON.parse(await readFile(process.env.HOSTED_REGISTRATION_FILE, 'utf8')) : undefined;
+const registration = registrationConfig?.enabled ? new PublicRegistration(registrationConfig, config.publicBaseUrl, invite, state) : undefined;
+const server = hostedHttp(service, invite, registration, process.env.HOSTED_PUBLIC_BETA === '1' && !registration);
 await new Promise<void>((yes, no) => { server.once('error', no); server.listen(config.port, config.bindHost, yes); });
 let stopping = false;
 async function stop() {

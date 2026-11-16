@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { HostedService } from './service.js';
 import { SafeError } from '../types.js';
 import { sendSubtitleResponse } from '../subtitle-response.js';
+import { PublicRegistration, registrationPage, registrationScript, registrationPrivacy } from './registration.js';
 
 const manifest = {
   id: 'org.covil.samsung-subtitle-bridge.hosted', version: '0.4.0-rc.2', name: 'Hospedado - Samsung Subtitle Bridge',
@@ -14,12 +15,13 @@ const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name
 const script = `document.getElementById('f').addEventListener('submit',async e=>{e.preventDefault();const b=e.target.querySelector('button'),r=document.getElementById('result');b.disabled=true;r.textContent='Preparando / Preparing…';try{const response=await fetch('/installations',{method:'POST',headers:{'Content-Type':'application/json','X-Install-Key':document.getElementById('invite').value},body:JSON.stringify({languages:[document.getElementById('language').value]})});if(!response.ok)throw Error();const data=await response.json();r.textContent='';const a=document.createElement('a');a.href=data.installUrl;a.textContent='Abrir Stremio / Open Stremio';r.append(a);document.getElementById('invite').value='';}catch{r.textContent='Não foi possível instalar. Confira o código ou tente mais tarde. / Installation unavailable. Check the code or try later.';}finally{b.disabled=false;}});`;
 async function jsonBody(request: IncomingMessage) {
   let text = '';
-  for await (const chunk of request) { text += chunk.toString(); if (Buffer.byteLength(text) > 2048) throw new SafeError('request_budget'); }
+  for await (const chunk of request) { text += chunk.toString(); if (Buffer.byteLength(text) > 4096) throw new SafeError('request_budget'); }
   return JSON.parse(text);
 }
 function sameKey(a: string, b: string) { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
-export function hostedHttp(service: HostedService, inviteKey: string) {
+export function hostedHttp(service: HostedService, inviteKey: string, registration?: PublicRegistration, registrationLocked = false) {
   if (!/^[a-f0-9]{64}$/.test(inviteKey)) throw new SafeError('private_preview_key_required');
+  const configuredManifest = registration ? { ...manifest, id: 'org.heyleao.samsung-subtitle-bridge', version: '0.4.0-beta.1', name: 'Samsung Subtitle Bridge', behaviorHints: { configurable: false, configurationRequired: false } } : manifest;
   const server = createServer(async (request, response) => {
     response.setHeader('cache-control', 'no-store, no-transform');
     response.setHeader('access-control-allow-origin', '*');
@@ -32,15 +34,20 @@ export function hostedHttp(service: HostedService, inviteKey: string) {
       const url = new URL(request.url || '/', 'http://localhost');
       if (request.method === 'OPTIONS') { response.writeHead(204, { 'access-control-allow-methods': 'GET,HEAD,POST,OPTIONS', 'access-control-allow-headers': 'content-type,x-install-key' }); return response.end(); }
       if (request.method === 'GET' && url.pathname === '/health.json') return send(200, { ready: true, mode: 'hosted-preview', ...service.status() });
+      if (registration && request.method === 'GET' && url.pathname === '/manifest.json') return send(200, { ...configuredManifest, resources: [], behaviorHints: { configurable: true, configurationRequired: true } });
+      if (registration && request.method === 'GET' && url.pathname === '/privacy') return send(200, registrationPrivacy);
+      if (registration && request.method === 'GET' && url.pathname === '/') { response.writeHead(302, { location: '/configure' }); return response.end(); }
       if (request.method === 'GET' && ['/configure', '/configure.js'].includes(url.pathname)) {
-        response.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+        if (registrationLocked) return send(503, { error: 'registration_unavailable' });
+        response.setHeader('content-security-policy', registration ? "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; img-src https://cdn.buymeacoffee.com; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" : "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
         response.writeHead(200, { 'content-type': url.pathname.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' });
-        return response.end(url.pathname.endsWith('.js') ? script : html);
+        return response.end(registration ? (url.pathname.endsWith('.js') ? registrationScript : registrationPage(registration.config.siteKey)) : (url.pathname.endsWith('.js') ? script : html));
       }
       if (request.method === 'POST' && url.pathname === '/installations') {
-        if (!sameKey(String(request.headers['x-install-key'] || ''), inviteKey)) return send(403, { error: 'invalid_installation_key' });
+        if (registrationLocked) return send(503, { error: 'registration_unavailable' });
+        if (!registration && !sameKey(String(request.headers['x-install-key'] || ''), inviteKey)) return send(403, { error: 'invalid_installation_key' });
         const body = await jsonBody(request);
-        const { token } = service.state.createInstallation(body.languages, 'external');
+        const { token } = registration ? await registration.install(request, body) : service.state.createInstallation(body.languages, 'external');
         const manifestUrl = new URL(`/${token}/manifest.json`, service.config.publicBaseUrl).toString();
         return send(201, { manifestUrl, installUrl: manifestUrl.replace(/^https?:/, 'stremio:') });
       }
@@ -50,7 +57,7 @@ export function hostedHttp(service: HostedService, inviteKey: string) {
       if (!user) return send(403, { error: 'invalid_installation' });
       service.state.consume(user.id, 'http', 60, 60000);
       if (!['GET', 'HEAD'].includes(request.method || '')) return send(405, { error: 'method_not_allowed' });
-      if (match[2] === 'manifest.json') return send(200, manifest);
+      if (match[2] === 'manifest.json') return send(200, configuredManifest);
       const subtitles = match[2]!.match(/^subtitles\/(movie|series)\/([^/]+)\/(.{1,4096})\.json$/);
       if (subtitles) {
         if (request.method === 'HEAD') return send(200, { subtitles: [], cacheMaxAge: 0 });
