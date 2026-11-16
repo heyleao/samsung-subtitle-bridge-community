@@ -8,7 +8,7 @@ import { hostedSrt } from './srt.js';
 import { HostedState, type Installation } from './state.js';
 import { SafeError, type Config, type MediaFile, type SubtitleExtra, type SubtitleTrack } from '../types.js';
 
-type Catalog = { file: MediaFile; tracks: SubtitleTrack[] };
+type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest };
 export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
   if (!extra.filename || extra.filename.length > 1024 || !extra.filename.toLowerCase().endsWith('.mkv') || /[\x00-\x1f]/.test(extra.filename) ||
       !/^\d{1,12}$/.test(extra.videoSize || '') || Number(extra.videoSize) < 131072 || Number(extra.videoSize) > 32 * 1024 ** 3 || !/^[a-f0-9]{16}$/i.test(extra.videoHash || '')) return;
@@ -31,7 +31,7 @@ export class HostedService {
   private readonly operations: Operations;
   private readonly requests = new Map<string, MediaRequest>();
   private timer: NodeJS.Timeout;
-  private lastJob: { status: string; completed?: number; total?: number; error?: string } | null = null;
+  private lastJob: { status: string; language?: string; completed?: number; total?: number; error?: string } | null = null;
   private lastCatalog: { status: string; hasVideoHash: boolean; hasVideoSize: boolean; error?: string } | null = null;
   readonly metrics = { catalogsCached: 0, captionsCached: 0, cleanupRuns: 0, cleanupErrors: 0, removedFiles: 0, removedBytes: 0 };
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
@@ -50,6 +50,11 @@ export class HostedService {
   }
   async subtitles(user: Installation, request: MediaRequest, token: string) {
     const key = requestKey(request);
+    request = { type: request.type, id: request.id, extra: {
+      filename: request.extra.filename,
+      ...(request.extra.videoSize === undefined ? {} : { videoSize: request.extra.videoSize }),
+      ...(request.extra.videoHash === undefined ? {} : { videoHash: request.extra.videoHash }),
+    } };
     this.remember(key, request);
     let catalog = this.state.catalog<Catalog>(key);
     // Only the private verified-cache importer writes this namespace; public requests never seed it.
@@ -65,7 +70,11 @@ export class HostedService {
         catalog = seed.catalog; this.state.saveCatalog(key, catalog);
       }
     }
-    if (catalog) { this.metrics.catalogsCached++; this.state.record(user.id, 'catalog_hit'); }
+    if (catalog) {
+      if (catalog.request && requestKey(catalog.request) !== key) throw new SafeError('catalog_context_mismatch');
+      if (!catalog.request) { catalog = { ...catalog, request }; this.state.saveCatalog(key, catalog); }
+      this.metrics.catalogsCached++; this.state.record(user.id, 'catalog_hit');
+    }
     else {
       const submitted = performance.now();
       catalog = await this.queue.submit(user.id, 'catalog:' + key, async () => {
@@ -84,7 +93,7 @@ export class HostedService {
           const discovering = performance.now();
           const tracks = await this.operations.discover(file, this.config);
           this.state.record(user.id, 'discover', performance.now() - discovering);
-          const result = { file, tracks };
+          const result = { file, tracks, request };
           this.state.saveCatalog(key, result);
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
           this.lastCatalog = { status: 'ready', ...identity }; return result;
@@ -113,27 +122,29 @@ export class HostedService {
       this.state.record(user.id, 'queue_wait', performance.now() - submitted);
       const cached = await this.state.read(key);
       if (cached !== null) return cached;
-      this.state.consume(user.id, 'extractions', 6, 3600000);
-      const request = this.requests.get(catalogKey);
-      if (!request) throw new SafeError('reopen_episode_required');
-      const file = await this.operations.resolve(request);
-      if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
       const release = this.state.pin(key), releaseWork = this.state.pinWork();
-      this.lastJob = { status: 'extracting', completed: 0 };
+      this.lastJob = { status: 'resolving', language: track.lang };
       const started = performance.now();
       try {
-        const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 6 }, track, (completed, total) => { this.lastJob = { status: 'extracting', completed, total }; }, text => this.state.put(key, text, 'preview'));
+        const request = this.requests.get(catalogKey) || catalog.request;
+        if (!request) throw new SafeError('reopen_episode_required');
+        if (requestKey(request) !== catalogKey) throw new SafeError('catalog_context_mismatch');
+        this.state.consume(user.id, 'extractions', 6, 3600000);
+        const file = await this.operations.resolve(request);
+        if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
+        this.lastJob = { status: 'extracting', language: track.lang, completed: 0 };
+        const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 6 }, track, (completed, total) => { this.lastJob = { status: 'extracting', language: track.lang, completed, total }; }, text => this.state.put(key, text, 'preview'));
         const text = hostedSrt(result.text);
         await this.state.put(key, text);
         if (await this.state.read(key) !== text) throw new SafeError('cache_verification_failed');
         if (result.checkpointKey) await discardCompletedCheckpoint(this.config, result.checkpointKey).catch(() => { this.metrics.cleanupErrors++; });
         if (!this.queue.status.queued) await this.operations.release?.().catch(() => { this.metrics.cleanupErrors++; });
-        this.lastJob = { status: 'ready', completed: result.cues };
+        this.lastJob = { status: 'ready', language: track.lang, completed: result.cues };
         this.state.record(user.id, 'extract', performance.now() - started);
         return text;
       } catch (error) {
         this.state.record(user.id, 'extract_error', performance.now() - started);
-        this.lastJob = { status: 'failed', error: error instanceof SafeError ? error.code : 'extraction_failed' }; throw error;
+        this.lastJob = { status: 'failed', language: track.lang, error: error instanceof SafeError ? error.code : 'extraction_failed' }; throw error;
       } finally { release(); releaseWork(); await this.housekeep(); }
     });
   }
