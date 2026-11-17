@@ -133,7 +133,7 @@ export class HostedService {
         const file = await this.operations.resolve(request);
         if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
         this.lastJob = { status: 'extracting', language: track.lang, completed: 0 };
-        const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 6 }, track, (completed, total) => { this.lastJob = { status: 'extracting', language: track.lang, completed, total }; }, text => this.state.put(key, text, 'preview'));
+        const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 8 }, track, (completed, total) => { this.lastJob = { status: 'extracting', language: track.lang, completed, total }; }, text => this.state.put(key, text, 'preview'));
         const text = hostedSrt(result.text);
         await this.state.put(key, text);
         if (await this.state.read(key) !== text) throw new SafeError('cache_verification_failed');

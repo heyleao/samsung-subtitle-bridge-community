@@ -26,12 +26,10 @@ An HTTP 404 may mean the key or path is wrong. An HTTP 403 with `client_not_allo
 
 The protocol passes video identifiers and optional file hints, not automatic access to every viewer's video. See the [Stremio SDK documentation](https://stremio.github.io/stremio-addon-sdk/api/requests/defineSubtitlesHandler.html).
 
-In independent mode, `ambiguous_source` means multiple torrents match the filename and the client did not provide enough size/hash information to distinguish them. The service will not guess. Another unambiguous source or the configured-streaming-service bridge may work; reinstalling the addon does not supply missing video identity.
-
 ## Options Appear, But Text Does Not
 
 - A new track may still be extracting. The first request can take minutes; check again with **Completa** after preparation.
-- A previously selected preview does not refresh itself. Choose **None**, then the complete track.
+- Only the complete track is delivered; there is no growing preview. If the player retained a previous loading failure, select **None** and then the prepared complete track.
 - Test during dialogue. A subtitle file may legitimately have gaps, and the addon cannot adjust the player's timing automatically.
 - Confirm the chosen language exists in this exact file. Bitmap tracks and MKVs without a direct subtitle index are unsupported.
 
@@ -40,10 +38,6 @@ Repeated selection is not a fix for every failure. If the problem persists, repo
 ## Slow First Load
 
 Extraction reads small ranges from the video origin. Source availability and network latency matter; adding CPU alone may not help. Prepared subtitles use the cache. Keep the `state` directory persistent and do not clear it as routine maintenance.
-
-Nearby indexed caption blocks are grouped into bounded reads. Verified cluster headers can be reused briefly for the same media/index identity when another language is selected. This is metadata reuse, not advance extraction of other languages, and does not guarantee an instant first load.
-
-Independent mode retains the validated request context with its catalog so an uncached selection can resume after a service restart. Old catalogs acquire this context when the player requests their list again; reopen the video once if an old selection reports `reopen_episode_required`. Complete cached tracks remain usable.
 
 One extraction runs at a time, with two queued jobs. A busy service can return HTTP 503 and `Retry-After`; this avoids exhausting the host. It is not sized as a shared public service.
 

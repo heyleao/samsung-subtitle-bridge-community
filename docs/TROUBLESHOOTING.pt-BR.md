@@ -29,7 +29,7 @@ O protocolo entrega identificadores e informações opcionais do arquivo, não a
 ## A opção aparece, mas não tem texto
 
 - Uma faixa nova pode estar em extração. A primeira consulta pode levar minutos; tente a opção **Completa** depois do preparo.
-- Uma prévia já selecionada não se atualiza sozinha. Selecione **Nenhuma** e depois a completa.
+- Apenas a faixa completa é entregue; não há prévia que cresça durante a reprodução. Se o player manteve uma falha anterior, selecione **Nenhuma** e depois a completa já pronta.
 - Teste durante uma fala. Pode haver intervalos sem legenda; o addon não ajusta o tempo do player automaticamente.
 - Confirme que o idioma existe nesse arquivo. Legendas em imagem e MKVs sem índice direto não são suportados.
 
@@ -38,14 +38,6 @@ Repetir a seleção não resolve toda falha. Se persistir, relate os detalhes se
 ## A primeira legenda demora
 
 A extração busca pequenos trechos na origem do vídeo. Disponibilidade e latência da origem influenciam o tempo; aumentar apenas a CPU pode não ajudar. As legendas prontas usam o cache. Mantenha a pasta `state` persistente e não a apague como manutenção de rotina.
-
-Blocos próximos de legenda são agrupados em leituras limitadas. Cabeçalhos verificados podem ser reutilizados por alguns minutos para o mesmo arquivo e índice quando outro idioma for selecionado. Isso reaproveita metadados, sem extrair outros idiomas antecipadamente, e não garante uma primeira carga instantânea.
-
-No modo independente, o contexto validado do pedido é preservado com o catálogo para retomar uma seleção ainda não extraída após reiniciar o serviço. Catálogos antigos recebem esse contexto ao consultar novamente a lista; reabra o vídeo uma vez se uma seleção antiga retornar `reopen_episode_required`. Faixas completas em cache continuam utilizáveis.
-
-## O Hospedado não oferece a faixa
-
-O erro `ambiguous_source` indica que mais de um torrent corresponde ao nome do arquivo e o aplicativo não enviou tamanho/identificação suficientes para distingui-los. O serviço não escolhe por tentativa. Outra fonte sem ambiguidade ou o modo conectado ao serviço de vídeo podem funcionar; reinstalar o addon não fornece a identificação que falta.
 
 Há uma extração ativa e até duas na fila. Quando ocupado, o serviço pode retornar HTTP 503 com `Retry-After`, evitando esgotar o servidor. A versão atual não foi dimensionada como serviço público compartilhado.
 

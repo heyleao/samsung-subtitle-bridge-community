@@ -152,8 +152,9 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
       throw error;
     }
   }
-  const readers = config.subtitleReaders ?? 8;
-  if (!Number.isInteger(readers) || readers < 1 || readers > 8) throw new SafeError('invalid_reader_limit');
+  const maxReaders = config.engineMode === 'torrent' ? 8 : 12;
+  const readers = config.subtitleReaders ?? maxReaders;
+  if (!Number.isInteger(readers) || readers < 1 || readers > maxReaders) throw new SafeError('invalid_reader_limit');
   await Promise.allSettled(Array.from({ length: Math.min(readers, jobs.length) }, (_, index) => worker(index)));
   await previewWriting;
   if (checkpoint.completed) await checkpoint.save();
