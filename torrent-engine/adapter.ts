@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { openSubtitlesHash } from '../dist/src/engine.js';
+import { sameTorrentTextFiles } from '../dist/src/sidecars.js';
 
 type Extra = { filename?: string; videoSize?: string; videoHash?: string };
 type Source = { infoHash: string; fileIdx: number };
-type File = { name: string; length: number; offset: number };
+type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
 type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; fetcher?: typeof fetch; port?: number;
   maxMediaBytes?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
@@ -166,7 +167,7 @@ export function createTorrentAdapter(options: Options) {
           let offset = 0;
           const files: File[] = details.files.map((file: { name: string; length: number }) => {
             if (typeof file.name !== 'string' || file.name.length > 2048 || !Number.isSafeInteger(file.length) || file.length < 0 || file.length > 32 * 1024 ** 3) throw new EngineError('torrent_metadata_budget', 413);
-            const result = { name: file.name.split('/').pop()!, length: file.length, offset };
+            const result = { name: file.name.split('/').pop()!, path: file.name, length: file.length, offset };
             offset += file.length;
             if (!Number.isSafeInteger(offset) || offset > 2 * 1024 ** 4) throw new EngineError('torrent_metadata_budget', 413);
             return result;
@@ -194,7 +195,10 @@ export function createTorrentAdapter(options: Options) {
   }
   function inventory() {
     if (!entry) return {};
-    return { [entry.hash]: { files: entry.files, pieceLength: 1, selections: [{ from: entry.files[entry.index]!.offset, priority: 1 }], swarmPaused: false } };
+    const video = entry.files[entry.index]!;
+    const sidecars = new Set(sameTorrentTextFiles({ [entry.hash]: { files: entry.files } }, { engine: entry.hash, index: entry.index, size: video.length, filename: video.name, selected: true }).map(f => f.index));
+    const files = entry.files.map((file, index) => ({ name: file.name, length: file.length, offset: file.offset, path: index === entry!.index || sidecars.has(index) ? file.path : '' }));
+    return { [entry.hash]: { files, pieceLength: 1, selections: [{ from: video.offset, priority: 1 }], swarmPaused: false } };
   }
   async function body(request: IncomingMessage) {
     const chunks: Buffer[] = [];
@@ -236,8 +240,10 @@ export function createTorrentAdapter(options: Options) {
       }
       const match = request.url?.match(/^\/([a-f\d]{40})\/(\d{1,4})\/([^?]+)$/);
       if (resolving) throw new EngineError('resolution_busy', 429);
-      if (request.method !== 'GET' || !match || !entry || entry.hash !== match[1] || entry.index !== Number(match[2])) throw new EngineError('media_not_found', 404);
-      const file = entry.files[entry.index]!;
+      if (request.method !== 'GET' || !match || !entry || entry.hash !== match[1]) throw new EngineError('media_not_found', 404);
+      const fileIndex = Number(match[2]), video = entry.files[entry.index]!;
+      if (fileIndex !== entry.index && !sameTorrentTextFiles(inventory(), { engine: entry.hash, index: entry.index, size: video.length, filename: video.name, selected: true }).some(f => f.index === fileIndex)) throw new EngineError('media_not_found', 404);
+      const file = entry.files[fileIndex]!;
       if (decodeURIComponent(match[3]!) !== file.name) throw new EngineError('media_not_found', 404);
       const range = request.headers.range?.match(/^bytes=(\d{1,12})-(\d{1,12})$/);
       if (!range) throw new EngineError('bounded_range_required', 416);
@@ -253,7 +259,7 @@ export function createTorrentAdapter(options: Options) {
       response.once('close', disconnected);
       try {
         await options.pieceCache?.check();
-        const upstream = await backend(`/torrents/${entry.hash}/stream/${entry.index}`, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(44000)]) });
+        const upstream = await backend(`/torrents/${entry.hash}/stream/${fileIndex}`, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(44000)]) });
         if (upstream.status !== 206 || upstream.headers.get('content-range') !== `bytes ${start}-${end}/${file.length}`) { await upstream.body?.cancel(); throw new EngineError('invalid_partial_response', 502); }
         const result = await bounded(upstream, bytes);
         if (result.length !== bytes) throw new EngineError('truncated_range', 502);

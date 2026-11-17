@@ -58,7 +58,23 @@ Cada cadastro recebe uma chave própria. Não use um único link pessoal para to
 
 A fonte precisa informar um nome MKV exato e não ambíguo. Legendas ASS/SSA/SRT/WebVTT são convertidas para SRT; não há tradução, OCR, PGS nem transcodificação de vídeo. Peers lentos podem fazer uma extração nova ultrapassar dois minutos. Somente faixas completas são oferecidas; uma prévia antiga já carregada no player não cresce automaticamente.
 
+## Rota rápida
+
+A seleção de uma faixa indexada de idioma único pode usar primeiro um SRT/ASS do mesmo torrent, com nome-base, pasta e idioma compatíveis. Sem arquivo seguro e válido, o MKV continua sendo usado. A verificação normal da origem permanece obrigatória; o motor não troca de episódio ou edição para buscar uma legenda. Não é preciso alterar o `engineUrl`, o convite ou a chave. Veja [regras e limitações](FAST-PATH.pt-BR.md).
+
 ## 4. Medir e Atualizar
+
+### Armazenamento e Limpeza
+
+| Pasta | Conteúdo | Cuidados |
+| --- | --- | --- |
+| `private` | Configuração e código de convite | Backup privado; nunca publique. |
+| `hosted-state` | Chaves/permissões, SQLite e legendas convertidas | Persistir e copiar no backup; não compartilhar entre serviços independentes. |
+| `hosted-pieces` | Pedaços temporários do torrent | Pasta exclusiva e descartável, limitada a 2 GiB; não é uma biblioteca de vídeos. |
+
+O cache de legendas completas tem limite de 256 MiB e expira após 48 horas sem acesso. A limpeza roda a cada minuto e após os trabalhos, preservando entradas em uso. As legendas podem ficar comprimidas em gzip no disco; o servidor as descomprime para entregar SRT normal ao Stremio. O addon não mantém outra cópia do arquivo de texto original. Não apague o SQLite nem os cadastros para liberar espaço de cache.
+
+### Medição e Atualização
 
 O `/health.json` privado mostra fila, cache e agregados diários de até 14 dias. Entregas HTTP concluídas contam como instalações ativas, não como pessoas únicas ou reprodução confirmada. Testes internos e instalações externas ficam separados; instalações antigas não classificadas não são presumidas externas. Não há envio de métricas ao mantenedor.
 
@@ -67,24 +83,63 @@ Compare separadamente cache, fila, resolução da fonte, descoberta, extração 
 Antes de atualizar, preserve a imagem atual e faça um backup consistente:
 
 ```sh
-backup="../ssb-hosted-backups/$(date +%Y%m%d-%H%M%S)"
+stamp="$(date +%Y%m%d-%H%M%S)"
+backup="../ssb-hosted-backups/$stamp"
+rollback_image="samsung-subtitle-bridge:hosted-rollback-$stamp"
 sudo install -d -m 700 "$backup"
-docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge-hosted)" samsung-subtitle-bridge:hosted-rollback
+docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge-hosted)" "$rollback_image"
+printf '%s\n' "$rollback_image" | sudo tee "$backup/image.txt" >/dev/null
+git rev-parse HEAD | sudo tee "$backup/source-commit.txt" >/dev/null
 docker compose -f compose.hosted.yaml stop hosted
 sudo tar -czf "$backup/state.tar.gz" private hosted-state compose.hosted.yaml
 sudo gzip -t "$backup/state.tar.gz"
 docker compose -f compose.hosted.yaml start hosted
 ```
 
-Valide também a restauração em uma pasta isolada, nunca por cima dos dados em uso. O backup contém chaves: use armazenamento privado ou criptografado. `hosted-pieces` é temporário e não precisa ser copiado; não o reutilize como diretório de biblioteca ou backup.
+Teste a restauração em pasta isolada antes de trocar a imagem:
 
-Depois de revisar a versão, execute `git pull --ff-only`, compile novamente e aplique com `docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted`. Confira saúde, HTTPS e texto na TV. Clientes recebem melhorias no servidor nas próximas consultas; mudanças de manifesto podem exigir sincronizar e reabrir o vídeo. Não precisam reinstalar a cada correção.
+```sh
+restore="$backup/restore-check"
+sudo install -d -m 700 "$restore"
+sudo tar -xzf "$backup/state.tar.gz" -C "$restore"
+sudo test -s "$restore/private/hosted.json"
+sudo test -s "$restore/hosted-state/hosted.sqlite"
+docker run --rm --network none --read-only --user 1000:1000 \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --mount "type=bind,src=$(sudo realpath "$restore/hosted-state"),dst=/restore" \
+  --entrypoint node "$rollback_image" -e '
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync("/restore/hosted.sqlite");
+const rows = db.prepare("PRAGMA integrity_check").all();
+db.prepare("SELECT count(*) FROM installations").get();
+db.prepare("SELECT count(*) FROM grants").get();
+db.close();
+if (rows.length !== 1 || rows[0].integrity_check !== "ok") throw Error("Backup inválido");
+console.log("SQLite OK");'
+```
+
+Isso verifica o banco SQLite restaurado, nunca os dados em uso. O backup contém chaves: use armazenamento privado ou criptografado. `hosted-pieces` é temporário e não precisa ser copiado; não o reutilize como diretório de biblioteca ou backup. Se algum comando de backup ou validação falhar, reinicie o serviço existente e interrompa a atualização.
+
+Depois de revisar a versão e preservar alterações locais, execute em ordem e pare se qualquer comando falhar:
+
+```sh
+git pull --ff-only
+docker compose -f compose.hosted.yaml build hosted
+docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
+docker compose -f compose.hosted.yaml ps
+curl --fail http://127.0.0.1:17020/health.json
+```
+
+Confira saúde, HTTPS e texto na TV. Clientes recebem melhorias no servidor nas próximas consultas; mudanças de manifesto podem exigir sincronizar e reabrir o vídeo. Não precisam reinstalar a cada correção.
 
 Para voltar à imagem compatível anterior, mantendo o estado atual:
 
 ```sh
-SSB_HOSTED_IMAGE=samsung-subtitle-bridge:hosted-rollback docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
+rollback_image="$(sudo cat "$backup/image.txt")"
+SSB_HOSTED_IMAGE="$rollback_image" docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
 ```
+
+Em outro terminal, defina `backup` com a pasta da cópia escolhida antes de ler `image.txt`. Cada atualização tem uma tag própria; não a sobrescreva.
 
 Não restaure chaves revogadas nem dados antigos sobre dados recentes. Migrações incompatíveis exigem um plano específico. Não reinicie o Docker inteiro nem remova volumes, imagens de recuperação ou backups.
 

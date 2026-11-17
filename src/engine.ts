@@ -1,6 +1,7 @@
 import type { MediaFile, SubtitleExtra } from './types.js';
 import { SafeError } from './types.js';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sameTorrentTextFiles } from './sidecars.js';
 
 export async function boundedBody(response: Response, limit: number): Promise<Uint8Array> {
   if (!response.body) throw new SafeError('empty_response');
@@ -38,7 +39,7 @@ export function parseFiles(data: unknown): MediaFile[] {
   return files;
 }
 
-export function mediaUrl(engineUrl: string, file: MediaFile): string {
+export function mediaUrl(engineUrl: string, file: Pick<MediaFile, 'engine' | 'index' | 'filename'>): string {
   if (!/^[a-f0-9]{40}$/.test(file.engine) || !Number.isSafeInteger(file.index) || file.index < 0) throw new SafeError('invalid_media_identity');
   return new URL(`/${file.engine}/${file.index}/${encodeURIComponent(file.filename)}`, engineUrl).toString();
 }
@@ -60,6 +61,11 @@ export class Engine {
   private readonly hashes = new Map<string, Promise<string>>();
   private hashing = 0;
   constructor(public readonly url: string, private readonly fetcher: typeof fetch = fetch, private readonly mode: 'stremio' | 'torrent' = 'stremio') {}
+  async textFiles(media: MediaFile) {
+    const response = await this.fetcher(new URL('/stats.json', this.url), { redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) { await response.body?.cancel(); throw new SafeError('sidecar_inventory_unavailable'); }
+    return sameTorrentTextFiles(JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8')), media);
+  }
   async release(): Promise<void> {
     if (this.mode !== 'torrent') return;
     const response = await this.fetcher(new URL('/retire', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000) });

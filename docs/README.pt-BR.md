@@ -17,7 +17,12 @@ Legendas embarcadas para o Stremio original nas TVs Samsung, entregues como arqu
 
 ## Antes de começar
 
-Você precisa de um servidor Linux com Docker Compose, um endereço HTTPS confiável acessível pela TV e acesso desse servidor ao serviço de streaming do Stremio que contém o vídeo exato em reprodução.
+Escolha um dos modos. Ambos precisam de Linux, Docker Compose e HTTPS confiável acessível pela TV.
+
+| Modo | Origem do vídeo | Guia |
+| --- | --- | --- |
+| Serviço de streaming configurado | Seu serviço Stremio, acessível por rota privada; recomenda-se IP fixo ou reservado para o dispositivo. | [Instalar o bridge](INSTALL.pt-BR.md) |
+| Independente, experimental | Motor torrent no container, sem IP da TV nem debrid pago. Aplicam-se a qualificação ARM64 e as restrições de segurança. | [Servidor independente](HOSTED.pt-BR.md) |
 
 O modo padrão usa um serviço de streaming configurado, que deve permanecer privado. O novo [modo independente](HOSTED.pt-BR.md) usa torrent sem IP da TV ou debrid pago. É experimental, voltado a administradores e exige convite; ainda não é um serviço público aberto.
 
@@ -39,6 +44,10 @@ A lista normal oferece somente **Completa**, com toda a faixa extraída. A prime
 Listar idiomas lê somente os metadados do vídeo, sem extrair legendas. A extração começa quando o player solicita a faixa selecionada. Somente essa faixa é preparada, sem antecipar português. Se estiver completa no cache, ela é reutilizada. O addon recebe pedidos de legenda, não os cliques do controle; a seleção automática de idioma do player também pode solicitar uma faixa.
 
 Os links antigos de prévia continuam válidos, mas passam a aguardar a mesma faixa completa. Uma prévia já carregada na TV não pode ser substituída pelo servidor: selecione **Completa** uma vez ou reabra o vídeo. Isso não é legenda incremental ao vivo e não exige alterar o Stremio original.
+
+## Rota rápida no mesmo torrent
+
+Depois de selecionar uma faixa indexada de idioma único, o addon dá preferência a um SRT/ASS associado com segurança no mesmo torrent. Se não puder usá-lo, extrai do MKV. Listar idiomas não baixa os arquivos de legenda. Não precisa de configuração nova, outra chave nem reinstalação. Veja [os nomes aceitos e limites](FAST-PATH.pt-BR.md).
 
 ## Limitações atuais
 

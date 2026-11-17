@@ -1,16 +1,17 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { RangeReader, parseSegment, parseTracks, parseCues, parseElementHeader, readTargetedBlocks, assembleSubtitle, getSubtitleFormat } from '@covil/mkv-core';
-import { createRangeFetch, mediaUrl } from './engine.js';
+import { Engine, createRangeFetch, mediaUrl } from './engine.js';
 import { SubtitleCheckpoint } from './checkpoint.js';
 import { subtitleLanguage } from './languages.js';
-import { cleanSrt } from './srt.js';
+import { cleanSrt, playableSrt } from './srt.js';
+import { decodeSidecar, preferredTextFile } from './sidecars.js';
 import { captionReadPlan } from './caption-plan.js';
 import { verifiedClusterHeaders } from './cluster-headers.js';
 import type { Config, MediaFile, SubtitleTrack } from './types.js';
 import { SafeError } from './types.js';
 
-type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; cues: number; checkpointKey?: string };
+type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; cues: number; checkpointKey?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean };
 
 export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath: string): Promise<string> {
   if (!['ass', 'ssa', 'srt', 'vtt'].includes(format) || data.length > 4 * 1024 * 1024) throw new SafeError('invalid_subtitle_input');
@@ -79,6 +80,29 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   if (entries.some((entry, index) => index > 0 && entry.time < entries[index - 1]!.time)) throw new SafeError('subtitle_index_order');
   if (!entries.length || entries.some(c => c.relativePosition === undefined)) throw new SafeError('direct_subtitle_index_required');
   if (entries.length > 3000) throw new SafeError('subtitle_index_budget');
+  let sidecarFallback = false;
+  // Only one unambiguous embedded track may use the corresponding full sidecar.
+  // Other languages and forced/sign-only variants retain their original MKV path.
+  const language = subtitleLanguage(track.language).code;
+  if (allTracks.filter(t => subtitleLanguage(t.language).code === language).length === 1) {
+    let sidecar;
+    try { sidecar = preferredTextFile(await new Engine(config.engineUrl).textFiles(file), language, track.language || 'und', track.trackName); } catch { /* Optional metadata lookup must not break the original path. */ }
+    if (sidecar) {
+      const url = mediaUrl(config.engineUrl, sidecar);
+      const externalRange = createRangeFetch(url, signal, fetch, sidecar.size, { timeoutMs: 15000 });
+      try {
+        const response = await externalRange.fetch(url, { headers: { Range: `bytes=0-${sidecar.size - 1}` } });
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const text = playableSrt(await convertToSrt(decodeSidecar(bytes), sidecar.format, config.ffmpegPath));
+        return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: { bytes: range.stats.bytes + externalRange.stats.bytes, requests: range.stats.requests + externalRange.stats.requests }, elapsedMs: Math.round(performance.now() - started), resumedEntries: 0, cues: (text.match(/ --> /g) || []).length, source: 'sidecar' };
+      } catch (error) {
+        signal.throwIfAborted(); sidecarFallback = true;
+      } finally {
+        // Failed fast-path attempts still count against the original job budget.
+        range.stats.bytes += externalRange.stats.bytes; range.stats.requests += externalRange.stats.requests;
+      }
+    }
+  }
   const fingerprint = createHash('sha256').update(track.codecPrivate || new Uint8Array()).update(JSON.stringify(entries)).digest('hex');
   const identity = JSON.stringify([config.engineUrl, file.engine, file.index, file.size, track.trackNumber, track.codecId, fingerprint]);
   const checkpoint = await SubtitleCheckpoint.load(config, identity, entries.length, track.trackNumber);
@@ -163,7 +187,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   blocks.sort((a, b) => a.timestampMs - b.timestampMs);
   const data = assembleSubtitle(track, blocks);
   const text = await convertToSrt(data, getSubtitleFormat(track.codecId), config.ffmpegPath);
-  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, checkpointKey: checkpoint.key, cues: (text.match(/ --> /g) || []).length };
+  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, checkpointKey: checkpoint.key, cues: (text.match(/ --> /g) || []).length, source: 'mkv', sidecarFallback };
   } catch (error) {
     cancellation.abort(error);
     if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new SafeError('extraction_timeout');

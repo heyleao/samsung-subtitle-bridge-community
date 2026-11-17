@@ -4,6 +4,8 @@
 
 These steps target a Linux host with Docker Engine and the [Docker Compose plugin](https://docs.docker.com/compose/install/). Run the commands in the same terminal.
 
+**This guide uses your configured video service.** For a torrent engine without a TV IP, use the [independent guide](HOSTED.md) and review its security gate. Do not combine both Compose files as one installation.
+
 ## 1. Check Your Setup
 
 - Your TV and computer use the same Stremio account.
@@ -82,6 +84,10 @@ The first extraction may take minutes. The addon offers complete tracks and wait
 
 Do not publish the manifest URL or use it as a community listing. Anyone with your key can access this installation's prepared subtitles and status.
 
+## Fast Path
+
+When the selected track has an unambiguous SRT/ASS beside the video in the same torrent, that file is preferred. Otherwise the MKV path remains available. No configuration change or extra addon is needed. See [matching rules, filenames and limits](FAST-PATH.md).
+
 ## Update Without Reinstalling
 
 Users normally receive server-side changes on their next request. They do not need to reinstall Stremio or this addon. Manifest changes may require synchronizing addons and reopening the video. A changed domain or key requires updating the installation link.
@@ -89,9 +95,13 @@ Users normally receive server-side changes on their next request. They do not ne
 For an operator update, make a consistent backup and keep the current image first. These commands assume the supplied single Compose file and local image setup; preserve any overrides or environment files if you customized it.
 
 ```sh
-backup="../ssb-backups/$(date +%Y%m%d-%H%M%S)"
+stamp="$(date +%Y%m%d-%H%M%S)"
+backup="../ssb-backups/$stamp"
+rollback_image="samsung-subtitle-bridge:rollback-$stamp"
 sudo install -d -m 700 "$backup"
-docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge)" samsung-subtitle-bridge:rollback
+docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge)" "$rollback_image"
+printf '%s\n' "$rollback_image" | sudo tee "$backup/image.txt" >/dev/null
+git rev-parse HEAD | sudo tee "$backup/source-commit.txt" >/dev/null
 docker compose stop addon
 sudo tar -czf "$backup/state.tar.gz" private state compose.yaml
 sudo gzip -t "$backup/state.tar.gz"
@@ -99,6 +109,15 @@ docker compose start addon
 ```
 
 Run each command in order and check it succeeds. If backup verification fails, restart the existing service and stop the update. The backup contains your key and subtitles; keep it private.
+
+Test restoration in an isolated directory before replacing the image:
+
+```sh
+restore="$backup/restore-check"
+sudo install -d -m 700 "$restore"
+sudo tar -xzf "$backup/state.tar.gz" -C "$restore"
+sudo test -s "$restore/private/config.json"
+```
 
 Then read the target version's changes, keep local edits intact, and update:
 
@@ -117,10 +136,11 @@ Do not deploy after a failed pull or build. Check HTTPS and an actual subtitle o
 For a compatible update without data migration:
 
 ```sh
-SSB_IMAGE=samsung-subtitle-bridge:rollback docker compose up -d --no-deps --no-build addon
+rollback_image="$(sudo cat "$backup/image.txt")"
+SSB_IMAGE="$rollback_image" docker compose up -d --no-deps --no-build addon
 docker compose ps
 ```
 
 This switches only the addon image and keeps current data. Check health, HTTPS and playback again. Do not automatically restore an old data backup or a revoked key. Versions with incompatible data changes need their own migration/rollback plan before deployment.
 
-The `rollback` tag is a single previous-image slot: do not overwrite it during recovery. Do not delete recovery images or backups as part of an update.
+Each update preserves its own rollback tag in `image.txt`. In a new terminal, set `backup` to the chosen backup directory before reading that file. Do not overwrite tags or delete recovery images/backups.

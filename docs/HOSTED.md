@@ -56,7 +56,23 @@ Keep `/health.json`, `/configure`, `/configure.js` and `/installations` off the 
 
 Each installation receives a separate key. Do not distribute one personal key to every user or submit a keyed manifest to the public catalog. An exact, unambiguous MKV filename is required. ASS/SSA/SRT/WebVTT text is converted, not translated. No OCR, PGS or video transcoding. New subtitles can still take over two minutes when peers are slow. Only complete tracks are offered; an older preview already loaded in the player does not automatically expand.
 
+## Fast Path
+
+Selecting a unique indexed language track can first use a matching SRT/ASS from the same torrent. If it is absent, unsafe or invalid, the MKV path is retained. Normal source verification remains mandatory; the engine does not switch episode or edition to find subtitles. Keep `engineUrl`, invitation and installation keys unchanged. See [matching rules and limits](FAST-PATH.md).
+
 ## 4. Measure And Update
+
+### Storage And Cleanup
+
+| Directory | Contents | Treatment |
+| --- | --- | --- |
+| `private` | Configuration and invitation code | Back up privately; never publish. |
+| `hosted-state` | Installation keys/grants, SQLite and converted subtitles | Persist and back up; never share between unrelated services. |
+| `hosted-pieces` | Temporary torrent pieces | Dedicated disposable directory, bounded to 2 GiB; not a media library. |
+
+Completed subtitle cache has a 256 MiB budget and expires after 48 hours without access. Cleanup runs every minute and after jobs, protecting active entries. Subtitles may be gzip-compressed on disk; the server decompresses them before serving normal SRT to Stremio. No extra copy of the original text sidecar is retained by the addon. Do not manually delete SQLite or installation data to free cache space.
+
+### Measurements And Updates
 
 Private health reports contain daily aggregates retained for 14 days. Completed HTTP deliveries identify active installations, not unique people or confirmed rendering. Internal tests and external installations are separate; legacy unclassified installations are not presumed external. Metrics stay on your server.
 
@@ -65,24 +81,63 @@ Compare cache hits, queue wait, source resolution, discovery, extraction and del
 Before updating, preserve the image and make a consistent backup:
 
 ```sh
-backup="../ssb-hosted-backups/$(date +%Y%m%d-%H%M%S)"
+stamp="$(date +%Y%m%d-%H%M%S)"
+backup="../ssb-hosted-backups/$stamp"
+rollback_image="samsung-subtitle-bridge:hosted-rollback-$stamp"
 sudo install -d -m 700 "$backup"
-docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge-hosted)" samsung-subtitle-bridge:hosted-rollback
+docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge-hosted)" "$rollback_image"
+printf '%s\n' "$rollback_image" | sudo tee "$backup/image.txt" >/dev/null
+git rev-parse HEAD | sudo tee "$backup/source-commit.txt" >/dev/null
 docker compose -f compose.hosted.yaml stop hosted
 sudo tar -czf "$backup/state.tar.gz" private hosted-state compose.hosted.yaml
 sudo gzip -t "$backup/state.tar.gz"
 docker compose -f compose.hosted.yaml start hosted
 ```
 
-Test restoration in an isolated directory, never over live state. Backups contain keys and require private or encrypted storage. Do not back up disposable `hosted-pieces` or mount a library/backup directory there.
+Test restoration in an isolated directory before replacing the image:
 
-Review the new release, `git pull --ff-only`, rebuild and run `docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted`. Verify health, HTTPS and actual TV rendering. Server improvements reach clients on subsequent requests; manifest changes may need synchronization and reopening a video. Reinstallation is not normally necessary.
+```sh
+restore="$backup/restore-check"
+sudo install -d -m 700 "$restore"
+sudo tar -xzf "$backup/state.tar.gz" -C "$restore"
+sudo test -s "$restore/private/hosted.json"
+sudo test -s "$restore/hosted-state/hosted.sqlite"
+docker run --rm --network none --read-only --user 1000:1000 \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --mount "type=bind,src=$(sudo realpath "$restore/hosted-state"),dst=/restore" \
+  --entrypoint node "$rollback_image" -e '
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync("/restore/hosted.sqlite");
+const rows = db.prepare("PRAGMA integrity_check").all();
+db.prepare("SELECT count(*) FROM installations").get();
+db.prepare("SELECT count(*) FROM grants").get();
+db.close();
+if (rows.length !== 1 || rows[0].integrity_check !== "ok") throw Error("Invalid backup");
+console.log("SQLite OK");'
+```
+
+This checks the restored SQLite database, never live state. Backups contain keys and require private or encrypted storage. Do not back up disposable `hosted-pieces` or mount a library/backup directory there. If any backup or validation command fails, restart the existing service and stop the update.
+
+After reviewing the release and preserving local changes, run in order and stop on any failure:
+
+```sh
+git pull --ff-only
+docker compose -f compose.hosted.yaml build hosted
+docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
+docker compose -f compose.hosted.yaml ps
+curl --fail http://127.0.0.1:17020/health.json
+```
+
+Verify health, HTTPS and actual TV rendering. Server improvements reach clients on subsequent requests; manifest changes may need synchronization and reopening a video. Reinstallation is not normally necessary.
 
 For a compatible image-only rollback preserving current state:
 
 ```sh
-SSB_HOSTED_IMAGE=samsung-subtitle-bridge:hosted-rollback docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
+rollback_image="$(sudo cat "$backup/image.txt")"
+SSB_HOSTED_IMAGE="$rollback_image" docker compose -f compose.hosted.yaml up -d --no-deps --no-build hosted
 ```
+
+In a new terminal, set `backup` to the chosen backup directory before reading `image.txt`. Keep each versioned rollback tag intact.
 
 Do not restore revoked keys or overwrite recent state with an old backup. Incompatible migrations require a separate recovery plan. Never restart all Docker services or prune volumes, rollback images or backups as part of this update.
 

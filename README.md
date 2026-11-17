@@ -17,7 +17,12 @@ Embedded subtitles for the original Stremio app on Samsung TVs, delivered as ext
 
 ## Before You Install
 
-You need a Linux host with Docker Compose, a trusted HTTPS address reachable by the TV, and access from that host to the Stremio streaming service holding the exact video being watched.
+Choose one deployment mode. Both need Linux, Docker Compose and trusted HTTPS reachable by the TV.
+
+| Mode | Video origin | Guide |
+| --- | --- | --- |
+| Configured streaming service | Your Stremio streaming service, reachable privately; a fixed/reserved device IP is recommended. | [Install the bridge](docs/INSTALL.md) |
+| Independent, experimental | Torrent engine inside the container; no TV IP or paid debrid. ARM64 qualification and security restrictions apply. | [Independent self-hosting](docs/HOSTED.md) |
 
 The default bridge connects to one configured streaming service. Do not expose that streaming service to the internet. The optional [independent torrent mode](docs/HOSTED.md) does not require a TV IP or paid debrid. It is an experimental, invitation-only deployment for operators, not an open hosted service.
 
@@ -41,6 +46,10 @@ Listing languages reads media metadata only; it does not start caption extractio
 Server-side updates do not require reinstalling the addon when its installation URL stays the same. Fully exit and reopen Stremio if its subtitle list is stale.
 
 Older preview URLs remain valid but now wait for the same complete track. A partial subtitle already loaded by the player cannot be replaced by changing the server: select **Completa** once or reopen the video. This is not live/incremental subtitle rendering and does not require a modified Stremio client.
+
+## Same-Torrent Fast Path
+
+After selecting a unique indexed language track, the addon prefers a safely matched SRT/ASS in the same torrent and falls back to MKV extraction. It does not download sidecars while listing languages. No new configuration, key or client installation is needed. See [matching rules and limits](docs/FAST-PATH.md).
 
 ## Current Limits
 

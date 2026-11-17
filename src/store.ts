@@ -19,7 +19,7 @@ export class SubtitleStore {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly engine: Engine;
   readonly metrics = { cacheHits: 0, coldJobs: 0, mergedJobs: 0, rejectedJobs: 0, discoveryHits: 0 };
-  public lastJob: { status: string; mediaKey?: string; subtitleKey?: string; completed?: number; total?: number; cues?: number; bytes?: number; requests?: number; error?: string; elapsedMs?: number; language?: string } | null = null;
+  public lastJob: { status: string; mediaKey?: string; subtitleKey?: string; completed?: number; total?: number; cues?: number; bytes?: number; requests?: number; error?: string; elapsedMs?: number; language?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean } | null = null;
   constructor(private readonly config: Config, private readonly operations = { discover: discoverTracks, extract: extractTrack }) { this.engine = new Engine(config.engineUrl); }
   key(file: MediaFile): string { return createHmac('sha256', this.config.token).update(JSON.stringify([file.engine, file.index, file.size])).digest('hex'); }
   async tracks(file: MediaFile): Promise<SubtitleTrack[]> {
@@ -141,7 +141,7 @@ export class SubtitleStore {
           this.previews.get(key)?.resolve(text);
         });
         await this.save(key, result.text);
-        this.lastJob = { status: 'ready', ...identity, cues: result.cues, ...result.reads, elapsedMs: result.elapsedMs, language: track?.lang };
+        this.lastJob = { status: 'ready', ...identity, cues: result.cues, ...result.reads, elapsedMs: result.elapsedMs, language: track?.lang, source: result.source || 'mkv', sidecarFallback: result.sidecarFallback };
         return key;
       } catch (error) {
         this.lastJob = { status: 'failed', ...identity, error: error instanceof SafeError ? error.code : 'extraction_failed', language: track?.lang };

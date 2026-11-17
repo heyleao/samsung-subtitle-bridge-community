@@ -31,7 +31,7 @@ export class HostedService {
   private readonly operations: Operations;
   private readonly requests = new Map<string, MediaRequest>();
   private timer: NodeJS.Timeout;
-  private lastJob: { status: string; language?: string; completed?: number; total?: number; error?: string } | null = null;
+  private lastJob: { status: string; language?: string; completed?: number; total?: number; error?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean } | null = null;
   private lastCatalog: { status: string; hasVideoHash: boolean; hasVideoSize: boolean; error?: string } | null = null;
   readonly metrics = { catalogsCached: 0, captionsCached: 0, cleanupRuns: 0, cleanupErrors: 0, removedFiles: 0, removedBytes: 0 };
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
@@ -139,7 +139,7 @@ export class HostedService {
         if (await this.state.read(key) !== text) throw new SafeError('cache_verification_failed');
         if (result.checkpointKey) await discardCompletedCheckpoint(this.config, result.checkpointKey).catch(() => { this.metrics.cleanupErrors++; });
         if (!this.queue.status.queued) await this.operations.release?.().catch(() => { this.metrics.cleanupErrors++; });
-        this.lastJob = { status: 'ready', language: track.lang, completed: result.cues };
+        this.lastJob = { status: 'ready', language: track.lang, completed: result.cues, source: result.source || 'mkv', sidecarFallback: result.sidecarFallback };
         this.state.record(user.id, 'extract', performance.now() - started);
         return text;
       } catch (error) {

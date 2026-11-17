@@ -45,7 +45,7 @@ Nearby indexed caption blocks are grouped into bounded reads. Verified cluster h
 
 Independent mode retains the validated request context with its catalog so an uncached selection can resume after a service restart. Old catalogs acquire this context when the player requests their list again; reopen the video once if an old selection reports `reopen_episode_required`. Complete cached tracks remain usable.
 
-One extraction runs at a time, with two queued jobs. A busy service can return HTTP 503 and `Retry-After`; this avoids exhausting the host. It is not sized as a shared public service.
+The configured-service bridge permits one extraction and two queued jobs. The independent mode has one fair worker, at most eight total jobs including the active job, and two per installation. A busy service can return HTTP 503 and `Retry-After`; this avoids exhausting the host. It is not sized as a shared public service.
 
 ## Report A Problem Safely
 

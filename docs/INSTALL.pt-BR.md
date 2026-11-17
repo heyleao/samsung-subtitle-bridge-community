@@ -4,6 +4,8 @@
 
 Passo a passo para um servidor Linux com Docker Engine e o [plugin Docker Compose](https://docs.docker.com/compose/install/). Execute os comandos no mesmo terminal.
 
+**Este é o modo com serviço de vídeo configurado.** Para usar um motor torrent sem IP da TV, siga o [guia independente](HOSTED.pt-BR.md), observando a pendência de segurança. Não combine os dois arquivos Compose como se fossem uma única instalação.
+
 ## 1. Confira os requisitos
 
 - TV e computador usando a mesma conta Stremio.
@@ -82,6 +84,10 @@ A primeira extração pode levar minutos. O addon oferece a faixa completa e agu
 
 Não publique o link do manifesto no catálogo da comunidade. Quem tiver sua chave poderá acessar as legendas preparadas e o status desta instalação.
 
+## Rota rápida
+
+Ao selecionar a legenda, o serviço procura primeiro um SRT/ASS separado que corresponda à faixa e ao vídeo no mesmo torrent. Sem correspondência segura ou se a leitura falhar, extrai do MKV. Não precisa editar a configuração nem instalar outro addon. Consulte [regras, nomes aceitos e limites](FAST-PATH.pt-BR.md).
+
 ## Atualizar sem reinstalar
 
 As melhorias publicadas no servidor chegam aos clientes nas próximas consultas. Não é necessário reinstalar o Stremio nem o addon. Mudanças no manifesto podem exigir sincronizar os addons e reabrir o vídeo. A troca de domínio ou chave exige atualizar o link de instalação.
@@ -89,9 +95,13 @@ As melhorias publicadas no servidor chegam aos clientes nas próximas consultas.
 Antes de atualizar o servidor, faça um backup consistente e preserve a imagem atual. Os comandos abaixo valem para o Compose único e a imagem local fornecidos pelo projeto. Se você usa arquivos extras ou variáveis de ambiente, preserve-os também.
 
 ```sh
-backup="../ssb-backups/$(date +%Y%m%d-%H%M%S)"
+stamp="$(date +%Y%m%d-%H%M%S)"
+backup="../ssb-backups/$stamp"
+rollback_image="samsung-subtitle-bridge:rollback-$stamp"
 sudo install -d -m 700 "$backup"
-docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge)" samsung-subtitle-bridge:rollback
+docker image tag "$(docker inspect --format '{{.Image}}' samsung-subtitle-bridge)" "$rollback_image"
+printf '%s\n' "$rollback_image" | sudo tee "$backup/image.txt" >/dev/null
+git rev-parse HEAD | sudo tee "$backup/source-commit.txt" >/dev/null
 docker compose stop addon
 sudo tar -czf "$backup/state.tar.gz" private state compose.yaml
 sudo gzip -t "$backup/state.tar.gz"
@@ -99,6 +109,15 @@ docker compose start addon
 ```
 
 Execute cada comando em ordem e confira se terminou sem erro. Se a validação do backup falhar, reinicie o serviço existente e interrompa a atualização. O backup contém sua chave e suas legendas: mantenha-o privado.
+
+Teste a restauração em pasta isolada antes de trocar a imagem:
+
+```sh
+restore="$backup/restore-check"
+sudo install -d -m 700 "$restore"
+sudo tar -xzf "$backup/state.tar.gz" -C "$restore"
+sudo test -s "$restore/private/config.json"
+```
 
 Leia as mudanças da versão desejada, preserve suas alterações locais e então atualize:
 
@@ -117,10 +136,11 @@ Não publique se o pull ou a compilação falhar. Confira o HTTPS e uma legenda 
 Para uma atualização compatível, sem migração de dados:
 
 ```sh
-SSB_IMAGE=samsung-subtitle-bridge:rollback docker compose up -d --no-deps --no-build addon
+rollback_image="$(sudo cat "$backup/image.txt")"
+SSB_IMAGE="$rollback_image" docker compose up -d --no-deps --no-build addon
 docker compose ps
 ```
 
 Isso troca somente a imagem do addon, mantendo os dados atuais. Revalide saúde, HTTPS e reprodução. Não restaure automaticamente dados antigos nem chaves revogadas. Versões que alterem o formato dos dados precisam de um plano próprio de migração e reversão antes da publicação.
 
-A tag `rollback` guarda uma única imagem anterior: não a sobrescreva durante a recuperação. Não apague imagens de recuperação nem backups como parte da atualização.
+Cada atualização preserva uma tag de rollback própria, registrada em `image.txt`. Em outro terminal, defina `backup` com a pasta da cópia que deseja usar antes de ler esse arquivo. Não sobrescreva tags nem apague imagens ou backups durante a recuperação.

@@ -47,7 +47,7 @@ No modo independente, o contexto validado do pedido é preservado com o catálog
 
 O erro `ambiguous_source` indica que mais de um torrent corresponde ao nome do arquivo e o aplicativo não enviou tamanho/identificação suficientes para distingui-los. O serviço não escolhe por tentativa. Outra fonte sem ambiguidade ou o modo conectado ao serviço de vídeo podem funcionar; reinstalar o addon não fornece a identificação que falta.
 
-Há uma extração ativa e até duas na fila. Quando ocupado, o serviço pode retornar HTTP 503 com `Retry-After`, evitando esgotar o servidor. A versão atual não foi dimensionada como serviço público compartilhado.
+O modo com serviço de vídeo permite uma extração e duas na fila. O independente usa um único trabalhador, no máximo oito trabalhos no total contando o ativo e dois por instalação. Quando ocupado, o serviço pode retornar HTTP 503 com `Retry-After`, evitando esgotar o servidor. A versão atual não foi dimensionada como serviço público compartilhado.
 
 ## Como relatar com segurança
 

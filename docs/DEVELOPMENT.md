@@ -21,17 +21,18 @@ The Docker build runs build, typecheck and the production dependency audit. The 
 1. Stremio requests subtitles with a video ID and optional filename, size and hash.
 2. The adapter matches a file in the single configured streaming service. It does not accept a request-supplied video origin.
 3. Matching uses the filename/size or a bounded measured OpenSubtitles lookup checksum. Ambiguity is rejected; the checksum is not proof of authenticity.
-4. The MKV parser discovers indexed text tracks. Extraction reads bounded ranges, converts subtitle text through FFmpeg and writes an atomic SRT cache.
+4. The MKV parser discovers indexed text tracks. After selection, extraction first tries an unambiguous same-torrent SRT/ASS for a unique language track; otherwise it reads bounded MKV ranges. Text passes through FFmpeg into an atomic SRT cache. See [fast-path rules](FAST-PATH.md).
 5. Signed links bind file, size, track, codec, language and index fingerprint. A completed cache can be served without extracting again.
 
-Only the existing Portuguese preference is prepared ahead of selection. Other available languages are extracted on demand. No translation, video transcoding or OCR is performed.
+No language is extracted ahead of selection. Listing reads metadata; the player's request for a selected track starts extraction. Automatic language selection by the player can issue that request too. No translation, video transcoding or OCR is performed.
 
 ## Resource Boundaries
 
 The supplied `compose.yaml` caps the addon at 0.5 CPU, 384 MiB RAM and 96 processes. These are container limits, not the total memory needed by the host. Adjust them after measuring your deployment; additional CPU or RAM does not remove latency at the video origin.
 
-- One extraction active, up to two queued; duplicate requests share the same track job.
-- Eight bounded range readers and two concurrent discoveries.
+- Configured-service bridge: one extraction active, up to two queued; duplicate requests share the same track job.
+- Independent mode: eight total jobs including the active job, at most two per installation; source resolution, discovery and extraction share one fair worker.
+- Up to twelve bounded caption readers for the configured streaming service or eight for the independent engine; the bridge permits two concurrent discoveries.
 - Extraction budget: five minutes, 64 MiB requested bytes and 2,000 range requests.
 - 16 concurrent subtitle transfers and a 16 MiB memory cache.
 - Overload is rejected with HTTP 503 / `Retry-After`, not unlimited parallel work.
