@@ -24,7 +24,7 @@ Requer Linux ARM64 ou x86-64, Python 3.11+, Docker Compose e HTTPS confiável. O
 
 Somente legendas de texto em MKVs indexados; sem legendas em imagem, OCR ou tradução. Só a faixa solicitada é extraída. Um SRT/ASS correspondente no mesmo torrent tem prioridade; caso contrário, a extração usa o MKV. O tempo da primeira carga depende da origem.
 
-**Motor experimental:** há uma [pendência conhecida na dependência nativa](../SECURITY.md#known-independent-engine-advisory). Não abra cadastro público irrestrito antes de concluir as validações de segurança.
+**Beta limitada:** ringbuf está fixado na versão estável 0.6.0. Consulte a [auditoria nativa e os avisos de manutenção restantes](../SECURITY.md#native-dependency-status); hospedagem pública irrestrita ainda exige validação separada.
 
 [Problemas comuns](TROUBLESHOOTING.pt-BR.md) | [Relatar um problema](https://github.com/heyleao/samsung-subtitle-bridge-community/issues) | [Licença MIT](../LICENSE)
 

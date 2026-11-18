@@ -1,0 +1,6 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -79,2 +79,2 @@
+ [dependencies.ringbuf]
+-version = "0.4.7"
++version = "=0.6.0"

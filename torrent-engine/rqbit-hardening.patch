@@ -1,6 +1,11 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -125 +125 @@
+@@ -2,0 +3 @@
++exclude = ["vendor/librqbit-utp"]
+@@ -113 +114 @@
+-librqbit-utp = "0.7"
++librqbit-utp = { path = "vendor/librqbit-utp", version = "=0.7.0" }
+@@ -125 +126 @@
 -parse_duration = "2"
 +humantime = "2.3.0"
 --- a/crates/rqbit/Cargo.toml

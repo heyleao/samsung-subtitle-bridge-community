@@ -24,7 +24,7 @@ Requires Linux ARM64 or x86-64, Python 3.11+, Docker Compose and trusted HTTPS. 
 
 Text subtitles in indexed MKV files only; no image subtitles, OCR or translation. Only the requested track is extracted. A matching SRT/ASS in the same torrent is preferred; otherwise extraction uses the MKV. First-use time depends on the source.
 
-**Experimental engine:** a [known native dependency advisory](SECURITY.md#known-independent-engine-advisory) remains unresolved. Do not open unrestricted public registration before clearing the security gates.
+**Limited beta:** ringbuf is pinned to stable 0.6.0. Review the [native audit and remaining maintenance warnings](SECURITY.md#native-dependency-status); unrestricted public hosting still requires separate qualification.
 
 [Troubleshooting](docs/TROUBLESHOOTING.md) | [Report a problem](https://github.com/heyleao/samsung-subtitle-bridge-community/issues) | [MIT license](LICENSE)
 

@@ -13,7 +13,7 @@ O script configura o Community no seu próprio servidor Linux. Gera as chaves pr
 
 ARM de 32 bits e x86 de 32 bits não são suportados. Docker não converte qualquer binário nativo entre arquiteturas. As imagens oficiais fixadas têm variantes ARM64 e AMD64; o motor é compilado para a plataforma local. Docker remoto e emulação entre arquiteturas são recusados.
 
-**Experimental:** leia [SECURITY.md](../SECURITY.md), incluindo a pendência nativa. O instalador exige confirmação explícita e nunca abre cadastro público nem envia um manifesto ao catálogo.
+**Beta limitada:** leia [SECURITY.md](../SECURITY.md), incluindo a correção nativa, os avisos de manutenção e os limites de hospedagem. O instalador exige confirmação explícita e nunca abre cadastro público nem envia um manifesto ao catálogo.
 
 ## Instalar
 

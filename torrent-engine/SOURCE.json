@@ -11,12 +11,17 @@
   "notifyOnRangeRead": true,
   "httpApiPausedOption": true,
   "streamReadAheadBytes": 4096,
-  "resolvedLockfileSha256": "41ebbdcf71c7127349142e0773d12f8c2fe5e8ec8bff7597d0f2b5b58bc2eb72",
+  "resolvedLockfileSha256": "747c9a189318f91fbba5947e43b77db286bc5cc8ab8a9c5bd1de595f1c306b33",
+  "dependencyInventory": "cargo-auditable 0.7.7",
   "toolchainImage": "rust:1-alpine3.23@sha256:9577a4edf61be25721f5fa4006ad463b83ea52c0a17c6e6b673c72c794aee738",
-  "remainingAdvisory": {
+  "securityRemediation": {
     "id": "RUSTSEC-2026-0293",
-    "package": "ringbuf 0.4.8",
-    "status": "present-not-fixed",
-    "assessment": "The vulnerable case requires a panicking element destructor. librqbit-utp uses SharedRb<Heap<u8>>; u8 has no destructor. The service also leaves uTP disabled. Do not describe the binary audit as clean."
+    "package": "ringbuf 0.6.0",
+    "transportVersion": "0.7.0",
+    "transportSource": "https://static.crates.io/crates/librqbit-utp/librqbit-utp-0.7.0.crate",
+    "transportSha256": "4f3bfdc73944bc76cab24d5690a98816770040a654c449edf5ff2b9ba22626aa",
+    "transportPatch": "utp-ringbuf.patch",
+    "status": "remediated-audited-arm64-amd64",
+    "assessment": "The stable librqbit-utp 0.7.0 package is checksum-verified and locally patched only to require stable ringbuf 0.6.0. No unreleased Git transport code is used. Verify both compiled architecture inventories and integration before deployment; the workspace lockfile also includes unbuilt desktop dependencies."
   }
 }

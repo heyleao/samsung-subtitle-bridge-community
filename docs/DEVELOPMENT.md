@@ -52,7 +52,7 @@ These are protective limits, not a guarantee of public-service capacity. Qualify
 - Never trust forwarded headers to grant access. `allowedClients` checks the actual socket peer before the installation key.
 - A completed HTTP response is not evidence that a TV rendered text.
 
-Sharing an installation key shares that installation's authority. Public hosting requires fresh isolated state, restricted HTTPS ingress, real anti-bot integration, revocation operations and native dependency review; publishing the source or passing mocked tests does not launch it. The known native advisory remains a release gate.
+Sharing an installation key shares that installation's authority. Public hosting requires fresh isolated state, restricted HTTPS ingress, real anti-bot integration, revocation operations and native dependency review; publishing the source or passing mocked tests does not launch it. The ringbuf advisory is remediated with stable 0.6.0; executable inventories and the remaining maintenance warnings are documented in SECURITY.md. Review stable third-party releases even without a new alert; do not silently substitute RC/nightly builds or bypass compatibility checks.
 
 `setup.py` changes only the local Community stack. It requires root for mutations, locks concurrent operations, refuses foreign containers/manual data and remote Docker contexts, generates secrets under permission-checked private storage and keeps loopback invitation requests off environment proxies. Backup streams into age encryption, restarts the service on failure and does not claim restoration verification. `adopt-image` records only an explicitly reviewed healthy manual update; it is not an upgrade or data migration.
 

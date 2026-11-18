@@ -391,7 +391,7 @@ def main():
     parser.add_argument('action', nargs='?', choices=['check', 'install', 'status', 'check-https', 'create-installation', 'backup', 'adopt-image'], default='check')
     parser.add_argument('--domain', help='DNS hostname for trusted HTTPS; no scheme or path')
     parser.add_argument('--language', default='por', help='Three-letter subtitle preference; default por')
-    parser.add_argument('--accept-experimental', action='store_true', help='Acknowledge the known native-engine security gate')
+    parser.add_argument('--accept-experimental', action='store_true', help='Acknowledge the security policy, maintenance warnings and limited-beta operating scope')
     parser.add_argument('--recipient', help='Existing age recipients/public-key file for encrypted backup')
     parser.add_argument('--backup-directory', help='External directory for encrypted backups, including non-Unix storage')
     parser.add_argument('--accept-reviewed-image', action='store_true', help='Record a manually reviewed healthy update with compatible data')

@@ -104,7 +104,8 @@ export class HostedService {
         }
       });
     }
-    const tracks = catalog.tracks;
+    const preferred = new Set(user.languages);
+    const tracks = preferred.has('all') ? catalog.tracks : [...catalog.tracks].sort((a, b) => Number(preferred.has(b.lang)) - Number(preferred.has(a.lang)));
     const subtitles = tracks.map(track => {
       const caption = trackTicket(catalog!.file, track, this.config).key;
       this.state.grant(user.id, caption);

@@ -2,7 +2,7 @@
 
 [Início](README.pt-BR.md) | [English](HOSTED.md) | [Segurança](../SECURITY.md)
 
-Instale o Samsung Subtitle Bridge Community no seu próprio servidor. O motor torrent incluído não depende do IP da TV nem de debrid pago; o Stremio original continua igual. O motor é experimental: consulte a [pendência de segurança nativa](../SECURITY.md#known-independent-engine-advisory) antes de instalar. Este guia não abre um serviço público compartilhado nem envia o addon ao catálogo da comunidade.
+Instale o Samsung Subtitle Bridge Community no seu próprio servidor. O motor torrent incluído não depende do IP da TV nem de debrid pago; o Stremio original continua igual. Consulte a [correção nativa e os avisos restantes](../SECURITY.md#native-dependency-status) antes de instalar. Este guia não abre um serviço público compartilhado nem envia o addon ao catálogo da comunidade.
 
 ## 1. Preparar
 

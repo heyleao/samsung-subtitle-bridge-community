@@ -1,9 +1,11 @@
 ARG NODE_IMAGE=node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 FROM rust:1-alpine3.23@sha256:9577a4edf61be25721f5fa4006ad463b83ea52c0a17c6e6b673c72c794aee738 AS torrent-build
 ARG CARGO_BUILD_JOBS=1
-RUN apk add --no-cache git musl-dev make perl pkgconf ca-certificates
+RUN apk add --no-cache git curl musl-dev make perl pkgconf ca-certificates
+RUN cargo install cargo-auditable --version 0.7.7 --locked
 WORKDIR /source
 COPY torrent-engine/rqbit-hardening.patch /patches/hardening.patch
+COPY torrent-engine/utp-ringbuf.patch /patches/utp-ringbuf.patch
 COPY torrent-engine/rqbit.Cargo.lock /patches/Cargo.lock
 RUN git init . \
     && git remote add origin https://github.com/ikatson/rqbit.git \
@@ -11,10 +13,15 @@ RUN git init . \
     && git checkout --detach FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = 4309d38769ef93f6ee4f01a1ab147009a197fa8f \
     && git apply --unidiff-zero /patches/hardening.patch \
+    && curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 https://static.crates.io/crates/librqbit-utp/librqbit-utp-0.7.0.crate --output /patches/librqbit-utp.crate \
+    && echo '4f3bfdc73944bc76cab24d5690a98816770040a654c449edf5ff2b9ba22626aa  /patches/librqbit-utp.crate' | sha256sum -c - \
+    && mkdir -p vendor/librqbit-utp \
+    && tar -xzf /patches/librqbit-utp.crate -C vendor/librqbit-utp --strip-components=1 \
+    && git apply --unidiff-zero --directory=vendor/librqbit-utp /patches/utp-ringbuf.patch \
     && cp /patches/Cargo.lock Cargo.lock \
-    && echo '41ebbdcf71c7127349142e0773d12f8c2fe5e8ec8bff7597d0f2b5b58bc2eb72  Cargo.lock' | sha256sum -c - \
+    && echo '747c9a189318f91fbba5947e43b77db286bc5cc8ab8a9c5bd1de595f1c306b33  Cargo.lock' | sha256sum -c - \
     && test "${CARGO_BUILD_JOBS}" -ge 1 && test "${CARGO_BUILD_JOBS}" -le 4 \
-    && cargo build --locked -p rqbit --release --no-default-features --features rust-tls,disable-upload -j "${CARGO_BUILD_JOBS}"
+    && cargo auditable build --locked -p rqbit --release --no-default-features --features rust-tls,disable-upload -j "${CARGO_BUILD_JOBS}"
 
 FROM ${NODE_IMAGE} AS base
 ARG FFMPEG_VERSION=8.1.3-r0

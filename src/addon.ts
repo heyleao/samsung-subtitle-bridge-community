@@ -15,7 +15,7 @@ export function createAddon(config: Config, engine = new Engine(config.engineUrl
       lastClient: null, lastRoute: null, lastSeenAt: null }
   };
   const builder = new addonBuilder({
-    id: 'org.covil.embedded.pt', version: '0.3.2', name: 'Samsung Subtitle Bridge',
+    id: 'org.covil.embedded.pt', version: '0.4.0', name: 'Samsung Subtitle Bridge',
     description: 'Legendas de texto embarcadas, extraidas por arquivo e idioma. Requer auxiliar configurado.',
     resources: ['subtitles'], types: ['movie', 'series'], catalogs: [],
     behaviorHints: { configurable: false, configurationRequired: false }

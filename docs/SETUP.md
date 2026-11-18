@@ -13,7 +13,7 @@ The script configures the Community service on your own Linux server. It generat
 
 32-bit ARM and 32-bit x86 are not supported. Docker does not convert arbitrary native binaries between architectures. The fixed official base images provide ARM64 and AMD64 variants; the engine is compiled for the local platform. Remote Docker daemons and cross-architecture emulation are refused.
 
-**Experimental:** read [SECURITY.md](../SECURITY.md), including the native dependency advisory. The installer requires explicit acknowledgement and never enables public signup or submits a manifest to a catalog.
+**Limited beta:** read [SECURITY.md](../SECURITY.md), including native remediation, remaining maintenance warnings and hosting limits. The installer requires explicit acknowledgement and never enables public signup or submits a manifest to a catalog.
 
 ## Install
 

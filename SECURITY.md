@@ -1,8 +1,8 @@
 # Community Security
 
-Reviewed: 2026-11-17. Scope: the Community self-hosted deployment using `compose.hosted.yaml` and `setup.py`.
+Reviewed: 2026-11-18. Scope: the Community self-hosted deployment using `compose.hosted.yaml` and `setup.py`.
 
-**Experimental, not an unrestricted public-service release.** Source availability, a successful Docker build and passing functional tests are not a clean native vulnerability audit or a capacity guarantee. The native dependency advisory below remains unresolved.
+**A limited beta is not an unrestricted public service.** Source availability, successful builds and functional tests do not constitute an independent security audit or a capacity guarantee. Native remediation and the remaining maintenance warnings are documented below; registration is disabled by default for self-hosted deployments.
 
 ## Report a Vulnerability
 
@@ -42,15 +42,17 @@ Docker administration is powerful: the operator, host root and anyone controllin
 - Only a qualified ingress that overwrites `CF-Connecting-IP` and passes the socket allowlist may feed public registration. Mocked verifier tests do not establish real-provider or ingress integration.
 - The service uses one fair worker, eight total jobs including the active one and at most two per installation. HTTP, catalog and extraction limits remain independent; repeated requests do not bypass quotas.
 
-Before opening a shared hosted service: resolve or independently review the native advisory, use fresh state/master/invitation keys separated from other deployments, validate real anti-bot and HTTPS routing, verify revocation and cross-installation denial, and qualify the intended workload. Submit only a keyless public bootstrap manifest to a catalog, never an operator/user installation link.
+Before opening a shared hosted service: audit the actual native inventory, review maintenance warnings, use fresh state/master/invitation keys separated from other deployments, validate real anti-bot and HTTPS routing, verify revocation and cross-installation denial, and qualify the intended workload. Submit only a keyless public bootstrap manifest to a catalog, never an operator/user installation link.
 
-## Known Independent-Engine Advisory
+## Native Dependency Status
 
-The pinned `torrent-engine/rqbit.Cargo.lock` still includes `ringbuf 0.4.8`, affected by [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293.html). Upstream identifies versions `>=0.5.2` as fixed. The flaw concerns repeated destruction when a consumed element's destructor panics.
+[RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293.html) is remediated by the pinned stable **ringbuf 0.6.0**, replacing 0.4.8. The stable `librqbit-utp 0.7.0` package is downloaded from the official registry, checked against its registry SHA-256 and locally patched only to require 0.6.0. No RC, nightly or unreleased transport Git revision is used. Source, patch and lockfile integrity are recorded in `torrent-engine/SOURCE.json` and the Dockerfile.
 
-The previously reviewed dependent use is a `u8` buffer, whose elements have no destructor, and this deployment does not enable uTP. That is a reachability assessment, **not a patch or proof of non-exploitability**. The lockfile remains affected. ARM64/AMD64 builds, a new image index or a clean JavaScript audit do not resolve it; do not describe the native audit as clean.
+The ARM64 and AMD64 executables contain a cargo-auditable dependency inventory. Both were checked against the official RustSec database: ringbuf 0.6.0 was present and no known vulnerabilities were reported for those executable inventories. The 83 upstream ringbuf library tests, including panic-safe removal and concurrent slot reuse, passed; isolated native torrent-to-complete-SRT integrations passed on both architectures. These results are not exhaustive memory-safety proofs or public-load measurements.
 
-Do not promote the engine to unrestricted public hosting solely on that assessment. Remediation/review and fresh qualification remain release gates.
+Three **unmaintained** warnings remain in the executable inventory: `chrono 0.4.45` ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)), `humantime 2.4.0` ([RUSTSEC-2026-0542](https://rustsec.org/advisories/RUSTSEC-2026-0542.html)) and `crypto-hash 0.3.4` ([RUSTSEC-2025-0060](https://rustsec.org/advisories/RUSTSEC-2025-0060.html)). These require a scoped migration/review; they are not being suppressed or reported as fixed vulnerabilities.
+
+The full upstream workspace lockfile also includes desktop dependencies that are not built into the hosted executable. Its audit still flags `libsqlite3-sys 0.37.0` ([RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)); this package is absent from both embedded executable inventories. Do not describe the whole workspace audit as clean. The separately running Node image was checked with SQLite 3.54.1. Re-audit if features, targets, sources or base images change; a previous clean executable result does not qualify a desktop build.
 
 ## Cache, Telemetry and Recovery
 
