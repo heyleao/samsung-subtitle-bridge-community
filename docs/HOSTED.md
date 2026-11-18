@@ -1,8 +1,8 @@
-# Independent Self-Hosting
+# Community Docker Installation
 
 [Home](../README.md) | [Portugues (Brasil)](HOSTED.pt-BR.md) | [Security](../SECURITY.md)
 
-Experimental operator deployment without a TV IP or paid debrid. The original Stremio application remains unchanged. Open community hosting is **not enabled** while the [native-engine advisory](../SECURITY.md#known-independent-engine-advisory) remains a release gate.
+Install Samsung Subtitle Bridge Community on your own server. Its included torrent engine does not require a TV IP or paid debrid; the original Stremio application remains unchanged. The engine is experimental: review the [native-engine advisory](../SECURITY.md#known-independent-engine-advisory) before deployment. This guide does not launch a shared public service or submit an addon to the community catalog.
 
 ## 1. Prepare
 

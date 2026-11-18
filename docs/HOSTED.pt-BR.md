@@ -1,8 +1,8 @@
-# Servidor Independente
+# Instalação Community com Docker
 
 [Início](README.pt-BR.md) | [English](HOSTED.md) | [Segurança](../SECURITY.md)
 
-Modo experimental para quem administra o próprio servidor. Não precisa do IP da TV nem de debrid pago. O Stremio original continua igual. A publicação aberta ao catálogo da comunidade ainda não está liberada: há uma [pendência de segurança no motor](../SECURITY.md#known-independent-engine-advisory).
+Instale o Samsung Subtitle Bridge Community no seu próprio servidor. O motor torrent incluído não depende do IP da TV nem de debrid pago; o Stremio original continua igual. O motor é experimental: consulte a [pendência de segurança nativa](../SECURITY.md#known-independent-engine-advisory) antes de instalar. Este guia não abre um serviço público compartilhado nem envia o addon ao catálogo da comunidade.
 
 ## 1. Preparar
 
