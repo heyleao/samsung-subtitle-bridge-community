@@ -1,56 +1,59 @@
-# Resolver problemas
+# Problemas Comuns do Community
 
-[Visão geral](README.pt-BR.md) | [English](TROUBLESHOOTING.md)
+[Início](README.pt-BR.md) | [English](TROUBLESHOOTING.md) | [Guia do script](SETUP.pt-BR.md)
 
-## Não consigo instalar
+## Falha no Preparo ou na Compilação
 
-1. Confira o container com `docker compose ps`.
-2. Abra `https://SEU_DOMINIO/health.json` e confira se o certificado é confiável.
-3. Abra a página privada `https://SEU_DOMINIO/SUA_CHAVE/configure`. Apenas o domínio ou a porta não são um manifesto.
-4. Confirme que `publicBaseUrl` usa esse domínio HTTPS e que `token` tem exatamente 64 caracteres hexadecimais.
+Para uma instalação gerenciada pelo script:
 
-Erro HTTP 404 pode indicar chave ou caminho incorreto. HTTP 403 com `client_not_allowed` indica que o endereço do proxy não está em `allowedClients`: autorize somente o conector correto, não qualquer endereço. Após mudar a configuração, recrie só o addon com `docker compose up -d --no-deps --no-build --force-recreate addon`.
+```sh
+sudo python3 setup.py check
+sudo python3 setup.py status
+```
 
-## Instalei no computador, mas não aparece na TV
+O script exige Linux ARM64/x86-64, Docker Engine/Compose local e Python 3.11+. Recusa Docker remoto, outras arquiteturas, conflitos de porta/rede, containers de outra instalação e dados manuais já existentes. O armazenamento precisa respeitar permissões Unix. Não use `chmod 777`, não substitua um container alheio e não remova o lock de um preparo em execução.
 
-- Confirme que os dois usam a mesma conta Stremio.
-- Sincronize os addons na TV e reabra o vídeo.
-- Confira se a TV alcança o mesmo endereço HTTPS sem erro de certificado ou DNS.
+A compilação nativa pode levar vários minutos e exigir mais disco/RAM que o serviço em uso. Falha no build não é motivo para desativar tipos, auditoria de dependências ou verificação TLS. Preserve a imagem e os dados existentes; examine diagnósticos localmente.
 
-## Não aparecem opções de legenda embarcada
+## Não Consigo Instalar no Stremio
 
-- O serviço de streaming configurado precisa conter o arquivo exato em reprodução, não outro episódio ou outra edição.
-- O container precisa conseguir alcançar esse serviço. Não abra a porta de streaming à internet para contornar o problema.
-- O arquivo precisa ter legenda de texto compatível e índice direto. Alguns MKVs têm faixas embarcadas, mas não possuem um índice utilizável.
-- O arquivo precisa ser identificado sem ambiguidade. O Stremio pode não informar nome/hash/tamanho; apenas o título não basta.
+1. Confira se o serviço local está saudável. Isso ainda não comprova HTTPS funcionando.
+2. Configure as [rotas HTTPS restritas](HOSTED.pt-BR.md#2-conectar-o-https). Os caminhos públicos `/health.json`, `/configure` e `/configure.js` devem retornar 404; não exponha o backend inteiro.
+3. Em uma instalação pelo script, execute `sudo python3 setup.py check-https`. Ele confere o manifesto privado sem imprimir a chave.
+4. Abra a página privada gerada no computador com Stremio. Apenas domínio/porta não é um manifesto. Não compartilhe essa página.
 
-O protocolo entrega identificadores e informações opcionais do arquivo, não acesso automático ao vídeo de cada pessoa. Consulte a [documentação do Stremio](https://stremio.github.io/stremio-addon-sdk/api/requests/defineSubtitlesHandler.html).
+O `/configure` privado usa um código de convite separado do administrador e só deve ser acessado por uma rota administrativa privada. Não é a página de cadastro de um serviço público já lançado.
 
-## A opção aparece, mas não tem texto
+`client_not_allowed` indica que o endereço real da conexão do proxy não está autorizado. Libere somente o conector correto, não todos os clientes nem cabeçalhos encaminhados arbitrários. Para atualização manual de instalação criada pelo script, mantenha `COMPOSE_PROJECT_NAME=samsung-subtitles-community`, conforme o guia.
 
-- Uma faixa nova pode estar em extração. A primeira consulta pode levar minutos; tente a opção **Completa** depois do preparo.
-- Apenas a faixa completa é entregue; não há prévia que cresça durante a reprodução. Se o player manteve uma falha anterior, selecione **Nenhuma** e depois a completa já pronta.
-- Teste durante uma fala. Pode haver intervalos sem legenda; o addon não ajusta o tempo do player automaticamente.
-- Confirme que o idioma existe nesse arquivo. Legendas em imagem e MKVs sem índice direto não são suportados.
+## Instalado no Computador, Ausente na TV
 
-Repetir a seleção não resolve toda falha. Se persistir, relate os detalhes seguros abaixo, sem reinstalar nem apagar os dados da TV.
+Use a mesma conta Stremio, sincronize os addons na TV e reabra o aplicativo/vídeo se a lista estiver antiga. Confira se a TV alcança o domínio HTTPS configurado com certificado confiável. Não altere o IP da TV: o motor Community não depende dele.
 
-## A primeira legenda demora
+## Não Há Opções de Legenda
 
-A extração busca pequenos trechos na origem do vídeo. Disponibilidade e latência da origem influenciam o tempo; aumentar apenas a CPU pode não ajudar. As legendas prontas usam o cache. Mantenha a pasta `state` persistente e não a apague como manutenção de rotina.
+A origem precisa ser um MKV compatível e sem ambiguidade, com faixas de texto indexadas. Nome, tamanho e hash ajudam a identificar o arquivo exato; só o título não basta. A rota rápida SRT/ASS também exige uma faixa embarcada indexada utilizável nesta versão.
 
-Blocos próximos de legenda são agrupados em leituras limitadas. Cabeçalhos verificados podem ser reutilizados por alguns minutos para o mesmo arquivo e índice quando outro idioma for selecionado. Isso reaproveita metadados, sem extrair outros idiomas antecipadamente, e não garante uma primeira carga instantânea.
+| Erro | Significado / ação |
+| --- | --- |
+| `exact_mkv_filename_required` | O player não informou o nome exato do MKV. Reinstalar não fornece a identificação que falta. |
+| `ambiguous_source` / `source_fingerprint_mismatch` | Não foi possível confirmar a origem exata. Use uma fonte correspondente sem ambiguidade; o motor não adivinha outro episódio/remux. |
+| `direct_subtitle_index_required` | Esse arquivo não tem índice direto utilizável. Outro arquivo pode ser compatível. |
+| `reopen_episode_required` | Reabra o vídeo para renovar o contexto de um catálogo antigo. As faixas completas em cache continuam utilizáveis. |
+| `queue_full` / `user_queue_full` / `rate_limited` | Aguarde o prazo indicado. Não contorne limites nem faça muitas seleções paralelas. |
 
-No modo independente, o contexto validado do pedido é preservado com o catálogo para retomar uma seleção ainda não extraída após reiniciar o serviço. Catálogos antigos recebem esse contexto ao consultar novamente a lista; reabra o vídeo uma vez se uma seleção antiga retornar `reopen_episode_required`. Faixas completas em cache continuam utilizáveis.
+## A Opção Aparece, mas Não Há Texto
 
-## O Hospedado não oferece a faixa
+Selecione a faixa **Completa** e teste durante uma fala; podem existir intervalos sem legenda. Uma extração nova pode levar minutos. Depois de pronta, selecionar **Nenhuma → idioma desejado** ou reabrir o vídeo pode limpar uma falha guardada pelo player. Isso não resolve qualquer erro e não existe buffer de legenda crescente ao vivo.
 
-O erro `ambiguous_source` indica que mais de um torrent corresponde ao nome do arquivo e o aplicativo não enviou tamanho/identificação suficientes para distingui-los. O serviço não escolhe por tentativa. Outra fonte sem ambiguidade ou o modo conectado ao serviço de vídeo podem funcionar; reinstalar o addon não fornece a identificação que falta.
+Somente faixas de texto são suportadas. PGS/VobSub em imagem, OCR e tradução não estão implementados; estilos, fontes e posicionamento ASS não são preservados no SRT. Relate falhas persistentes em vez de apagar os dados da TV ou mudar seu firmware.
 
-O modo com serviço de vídeo permite uma extração e duas na fila. O independente usa um único trabalhador, no máximo oito trabalhos no total contando o ativo e dois por instalação. Quando ocupado, o serviço pode retornar HTTP 503 com `Retry-After`, evitando esgotar o servidor. A versão atual não foi dimensionada como serviço público compartilhado.
+## Primeira Extração Lenta ou Uso de Disco
 
-## Como relatar com segurança
+Disponibilidade dos peers e leituras de rede costumam dominar o tempo inicial. A [rota rápida no mesmo torrent](FAST-PATH.pt-BR.md) pode usar um SRT/ASS separado sem ambiguidade; caso contrário, permanece a extração do MKV. Mais CPU não garante resultado em menos de dois minutos.
 
-Informe a versão do addon, modelo da TV/versão do aplicativo, formato da legenda se souber, ação realizada, tempo aproximado e mensagem de erro. Diga se a falha está na instalação, nas opções ausentes ou na exibição do texto.
+O Community usa um trabalhador, oito trabalhos no total contando o ativo e no máximo dois por instalação. Legendas completas ficam no cache de 256 MiB com validade móvel de 48 horas. Pedaços temporários têm limite separado de 2 GiB. Preserve `hosted-state`; nunca apague SQLite, cadastros ou permissões para liberar cache.
 
-Não envie configuração, URL completa de manifesto/legenda, chave, credenciais, vídeo nem transcrição da legenda. Confira fotos e logs do proxy para não expor caminhos privados. Não publique a página autenticada `status.json`.
+## Relatar com Segurança
+
+Informe versões do addon/aplicativo, modelo da TV, idioma/formato se souber, ação, espera aproximada e código do erro. Separe instalação, opções ausentes e falta de texto. Não anexe manifesto/URL de legenda privada, chave, configuração, credenciais, vídeo, transcrição ou logs brutos de proxy/status. Confira imagens antes de enviar.

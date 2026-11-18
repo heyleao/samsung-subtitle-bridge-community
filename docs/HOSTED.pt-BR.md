@@ -6,7 +6,9 @@ Instale o Samsung Subtitle Bridge Community no seu próprio servidor. O motor to
 
 ## 1. Preparar
 
-Use Linux ARM64 com Docker Compose, armazenamento que respeite permissões Linux e um domínio HTTPS confiável para a TV. ARM64 é a arquitetura do backend já qualificado; outras arquiteturas ainda precisam de validação. A compilação Rust pode precisar de mais recursos do que o container em execução.
+Os passos de criação são para uma instalação manual nova. Se já usou `setup.py`, não gere configuração nem chaves novamente; siga o [guia do script](SETUP.pt-BR.md).
+
+Use Linux ARM64 ou x86-64 (AMD64) com Docker Compose, armazenamento que respeite permissões Linux e um domínio HTTPS confiável para a TV. A compilação pública nativa e a conversão torrent → SRT em teste isolado cobrem as duas arquiteturas de 64 bits; isso não garante todas as combinações de TV/arquivo. ARM/x86 de 32 bits não são suportados. A compilação Rust pode precisar de mais recursos do que o container em execução. Para preparo automático, use o [guia do instalador](SETUP.pt-BR.md).
 
 O serviço fica limitado a 1 CPU e 1 GiB de RAM. Reserve pelo menos 3 GiB para dados temporários, além de espaço para compilação, imagens e backups. Isso não garante uma quantidade de usuários. Uma única extração fica ativa por vez.
 
@@ -81,6 +83,8 @@ O `/health.json` privado mostra fila, cache e agregados diários de até 14 dias
 Compare separadamente cache, fila, resolução da fonte, descoberta, extração e entrega. Os intervalos de latência permitem estimar percentis, não medir percentis exatos. Não use o primeiro byte de uma resposta pendente como tempo de legenda pronta.
 
 Antes de atualizar, preserve a imagem atual e faça um backup consistente:
+
+Se a instalação foi criada pelo script, defina primeiro `export COMPOSE_PROJECT_NAME=samsung-subtitles-community` neste terminal. Mantenha esse valor em todos os comandos Compose abaixo. Depois de revisar uma atualização/reversão compatível, use `setup.py adopt-image --accept-reviewed-image` para registrar a imagem em uso, sem trocar chaves ou dados.
 
 ```sh
 stamp="$(date +%Y%m%d-%H%M%S)"

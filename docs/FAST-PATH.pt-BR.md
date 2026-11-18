@@ -1,6 +1,6 @@
 # Rota Rápida no Mesmo Torrent
 
-[Instalar servidor](INSTALL.pt-BR.md) | [Modo independente](HOSTED.pt-BR.md) | [English](FAST-PATH.md)
+[Script de instalação](SETUP.pt-BR.md) | [Instalação manual](HOSTED.pt-BR.md) | [English](FAST-PATH.md)
 
 Não precisa de configuração nova nem de reinstalar o addon. Atualize o servidor e mantenha o mesmo link de instalação.
 
@@ -37,4 +37,4 @@ Mais de um SRT equivalente, várias faixas embarcadas do mesmo idioma ou a sele�
 - Os metadados privados do último trabalho mostram `source: "sidecar"` ou `source: "mkv"`. `sidecarFallback: true` indica que houve tentativa no arquivo separado e retorno ao MKV. Não publique respostas de status autenticado nem links privados em chamados.
 - O tempo ainda depende da origem. Container saudável, nome correspondente ou primeiro byte recebido não garantem legenda pronta em menos de dois minutos.
 
-Para atualizar, fazer backup e voltar a uma imagem compatível, use o guia do modo instalado. Não apague o cache, troque chaves ou reinstale o Stremio para ativar esta rota.
+Para atualizar, fazer backup criptografado e voltar a uma imagem compatível, siga os guias Community. Não apague o cache, troque chaves ou reinstale o Stremio para ativar esta rota.

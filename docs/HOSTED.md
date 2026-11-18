@@ -6,7 +6,9 @@ Install Samsung Subtitle Bridge Community on your own server. Its included torre
 
 ## 1. Prepare
 
-Use Linux ARM64, Docker Compose, storage enforcing Unix permissions, and a trusted HTTPS domain reachable by the TV. ARM64 is the qualified native-backend architecture; others need separate validation. Rust compilation can need more resources than the running container.
+These creation steps are for a fresh manual installation. If you already used `setup.py`, do not regenerate its configuration or keys; use the [setup guide](SETUP.md).
+
+Use Linux ARM64 or x86-64 (AMD64), Docker Compose, storage enforcing Unix permissions, and a trusted HTTPS domain reachable by the TV. Native public-source builds and isolated torrent-to-SRT checks cover both 64-bit architectures; this does not guarantee every TV/file combination. 32-bit ARM/x86 are unsupported. Rust compilation can need more resources than the running container. For automated setup, use the [installer guide](SETUP.md).
 
 The running service is limited to 1 CPU and 1 GiB RAM, with one active extraction. Allow at least 3 GiB for temporary data, plus build, image and backup space. These are resource limits, not a user-capacity guarantee.
 
@@ -79,6 +81,8 @@ Private health reports contain daily aggregates retained for 14 days. Completed 
 Compare cache hits, queue wait, source resolution, discovery, extraction and delivery separately. Histogram buckets estimate percentile bounds, not exact percentiles. The first byte of a pending response is not subtitle-ready time.
 
 Before updating, preserve the image and make a consistent backup:
+
+For a script-managed deployment, first set `export COMPOSE_PROJECT_NAME=samsung-subtitles-community` in this terminal. Keep that value for every Compose command below. After a reviewed compatible update/rollback, use `setup.py adopt-image --accept-reviewed-image` to record the running image without changing keys or data.
 
 ```sh
 stamp="$(date +%Y%m%d-%H%M%S)"

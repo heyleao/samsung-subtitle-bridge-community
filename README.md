@@ -2,17 +2,17 @@
 
 Self-hosted subtitles for the original Stremio app on Samsung TVs. Converts supported embedded text tracks to complete external SRT files, without changing the TV app or firmware.
 
-[Português (Brasil)](docs/README.pt-BR.md) | [Install with Docker](docs/HOSTED.md) | [Security](SECURITY.md)
+[Português (Brasil)](docs/README.pt-BR.md) | [Install](docs/SETUP.md) | [Security](SECURITY.md)
 
 <a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Support Samsung Subtitle Bridge Community" width="240"></a>
 
 ## Install on Your Server
 
-1. Follow the [Docker installation guide](docs/HOSTED.md).
-2. Create a private installation and confirm it in Stremio on your computer.
+1. Run the [setup script](docs/SETUP.md) on your server.
+2. Open the generated private installation page and confirm it in Stremio on your computer.
 3. Use the same account on the TV, synchronize addons and select a subtitle marked **Completa**.
 
-Requires Linux ARM64, Docker Compose and trusted HTTPS. The included torrent engine does not require a TV IP, paid debrid or GPU.
+Requires Linux ARM64 or x86-64, Python 3.11+, Docker Compose and trusted HTTPS. The included torrent engine does not require a TV IP, paid debrid or GPU.
 
 ## Privacy
 

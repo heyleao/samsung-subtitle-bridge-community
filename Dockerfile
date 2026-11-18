@@ -1,5 +1,6 @@
 ARG NODE_IMAGE=node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
-FROM rust:1-alpine3.23@sha256:3ab858d23f416e4b8b536a89155433da77520c53fa89a34177c754addb278075 AS torrent-build
+FROM rust:1-alpine3.23@sha256:9577a4edf61be25721f5fa4006ad463b83ea52c0a17c6e6b673c72c794aee738 AS torrent-build
+ARG CARGO_BUILD_JOBS=1
 RUN apk add --no-cache git musl-dev make perl pkgconf ca-certificates
 WORKDIR /source
 COPY torrent-engine/rqbit-hardening.patch /patches/hardening.patch
@@ -12,7 +13,8 @@ RUN git init . \
     && git apply --unidiff-zero /patches/hardening.patch \
     && cp /patches/Cargo.lock Cargo.lock \
     && echo '41ebbdcf71c7127349142e0773d12f8c2fe5e8ec8bff7597d0f2b5b58bc2eb72  Cargo.lock' | sha256sum -c - \
-    && cargo build --locked -p rqbit --release --no-default-features --features rust-tls,disable-upload -j 2
+    && test "${CARGO_BUILD_JOBS}" -ge 1 && test "${CARGO_BUILD_JOBS}" -le 4 \
+    && cargo build --locked -p rqbit --release --no-default-features --features rust-tls,disable-upload -j "${CARGO_BUILD_JOBS}"
 
 FROM ${NODE_IMAGE} AS base
 ARG FFMPEG_VERSION=8.1.3-r0

@@ -7,6 +7,9 @@ build/
 .pnpm-store/
 .yarn/cache/
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
+/.setup.lock
 state/
 private/
 config.local.json

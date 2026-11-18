@@ -1,6 +1,6 @@
 # Same-Torrent Fast Path
 
-[Self-hosting](INSTALL.md) | [Independent mode](HOSTED.md) | [Portugues (Brasil)](FAST-PATH.pt-BR.md)
+[Setup script](SETUP.md) | [Manual self-hosting](HOSTED.md) | [Português (Brasil)](FAST-PATH.pt-BR.md)
 
 No new setting or Stremio installation is required. Update the server and keep the same installation URL.
 
@@ -37,4 +37,4 @@ Multiple equivalent SRT candidates, multiple embedded tracks for the same langua
 - The private last-job metadata reports `source: "sidecar"` or `source: "mkv"`; `sidecarFallback: true` means an attempted sidecar failed and the MKV path was used. Do not publish authenticated status responses or private URLs in issues.
 - Source availability still controls timing. A healthy container, a matched filename or a first response byte does not guarantee a ready subtitle in under two minutes.
 
-For operator updates, backups and compatible rollback, follow the guide for the mode you installed. Do not delete cache, replace keys or reinstall Stremio to enable this route.
+For updates, encrypted backups and compatible rollback, follow the Community setup/manual guides. Do not delete cache, replace keys or reinstall Stremio to enable this route.

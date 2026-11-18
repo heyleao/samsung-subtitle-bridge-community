@@ -2,17 +2,17 @@
 
 Legendas self-hosted para o Stremio original nas TVs Samsung. Converte faixas de texto embarcadas compatíveis em arquivos SRT externos completos, sem modificar o aplicativo nem o firmware da TV.
 
-[English](../README.md) | [Instalar com Docker](HOSTED.pt-BR.md) | [Segurança](../SECURITY.md)
+[English](../README.md) | [Instalar](SETUP.pt-BR.md) | [Segurança](../SECURITY.md)
 
 <a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Apoie o Samsung Subtitle Bridge Community" width="240"></a>
 
 ## Instalar no Seu Servidor
 
-1. Siga o [manual de instalação com Docker](HOSTED.pt-BR.md).
-2. Crie uma instalação privada e confirme no Stremio do computador.
+1. Execute o [script de instalação](SETUP.pt-BR.md) no seu servidor.
+2. Abra a página privada gerada e confirme a instalação no Stremio do computador.
 3. Use a mesma conta na TV, sincronize os addons e selecione uma legenda marcada **Completa**.
 
-Requer Linux ARM64, Docker Compose e HTTPS confiável. O motor torrent incluído não depende do IP da TV, de debrid pago nem de GPU.
+Requer Linux ARM64 ou x86-64, Python 3.11+, Docker Compose e HTTPS confiável. O motor torrent incluído não depende do IP da TV, de debrid pago nem de GPU.
 
 ## Privacidade
 
