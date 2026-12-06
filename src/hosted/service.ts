@@ -5,10 +5,12 @@ import { trackTicket } from '../identity.js';
 import { discardCompletedCheckpoint } from '../checkpoint.js';
 import { FairQueue } from './queue.js';
 import { hostedSrt } from './srt.js';
-import { HostedState, type Installation } from './state.js';
+import { HostedState, errorCode, type ErrorPhase, type Installation, type Metric } from './state.js';
 import { SafeError, type Config, type MediaFile, type SubtitleExtra, type SubtitleTrack } from '../types.js';
 
 type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest };
+/** A shared job's failure is recorded once, by the phase that raised it, not again by merged waiters. */
+const recordedFailures = new WeakSet<object>();
 export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
   if (!extra.filename || extra.filename.length > 1024 || !extra.filename.toLowerCase().endsWith('.mkv') || /[\x00-\x1f]/.test(extra.filename) ||
       !/^\d{1,12}$/.test(extra.videoSize || '') || Number(extra.videoSize) < 131072 || Number(extra.videoSize) > 32 * 1024 ** 3 || !/^[a-f0-9]{16}$/i.test(extra.videoHash || '')) return;
@@ -44,12 +46,18 @@ export class HostedService {
     try { const result = await this.state.sweep(); this.metrics.cleanupRuns++; this.metrics.removedFiles += result.removed; this.metrics.removedBytes += result.bytes; }
     catch { this.metrics.cleanupErrors++; }
   }
+  private fail(user: Installation, metric: Metric, started: number, phase: ErrorPhase, error: unknown) {
+    if (typeof error === 'object' && error !== null) { if (recordedFailures.has(error)) return; recordedFailures.add(error); }
+    try { this.state.record(user.id, metric, performance.now() - started, { phase, code: errorCode(error) }); } catch { /* Telemetry must never mask the original failure. */ }
+  }
   private remember(key: string, request: MediaRequest) {
     this.requests.delete(key); this.requests.set(key, request);
     if (this.requests.size > 2000) this.requests.delete(this.requests.keys().next().value!);
   }
   async subtitles(user: Installation, request: MediaRequest, token: string) {
-    const key = requestKey(request);
+    const received = performance.now();
+    let key: string;
+    try { key = requestKey(request); } catch (error) { this.fail(user, 'catalog_error', received, 'request', error); throw error; }
     request = { type: request.type, id: request.id, extra: {
       filename: request.extra.filename,
       ...(request.extra.videoSize === undefined ? {} : { videoSize: request.extra.videoSize }),
@@ -78,6 +86,7 @@ export class HostedService {
     else {
       const submitted = performance.now();
       catalog = await this.queue.submit(user.id, 'catalog:' + key, async () => {
+        let phase: ErrorPhase = 'limit';
         this.state.record(user.id, 'queue_wait', performance.now() - submitted);
         const cached = this.state.catalog<Catalog>(key);
         if (cached) return cached;
@@ -86,10 +95,11 @@ export class HostedService {
         this.lastCatalog = { status: 'resolving', ...identity };
         try {
           this.state.consume(user.id, 'cold', 6, 3600000);
+          phase = 'resolve';
           const resolving = performance.now();
           const file = await this.operations.resolve(request);
           this.state.record(user.id, 'resolve', performance.now() - resolving);
-          this.lastCatalog = { status: 'discovering', ...identity };
+          this.lastCatalog = { status: 'discovering', ...identity }; phase = 'discover';
           const discovering = performance.now();
           const tracks = await this.operations.discover(file, this.config);
           this.state.record(user.id, 'discover', performance.now() - discovering);
@@ -98,11 +108,11 @@ export class HostedService {
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
           this.lastCatalog = { status: 'ready', ...identity }; return result;
         } catch (error) {
-          this.state.record(user.id, 'catalog_error', performance.now() - started);
+          this.fail(user, 'catalog_error', started, phase, error);
           this.lastCatalog = { status: 'failed', ...identity, error: error instanceof SafeError ? error.code : 'catalog_unavailable' };
           throw error;
         }
-      });
+      }).catch(error => { this.fail(user, 'catalog_error', submitted, 'queue', error); throw error; });
     }
     const preferred = new Set(user.languages);
     const tracks = preferred.has('all') ? catalog.tracks : [...catalog.tracks].sort((a, b) => Number(preferred.has(b.lang)) - Number(preferred.has(a.lang)));
@@ -126,14 +136,17 @@ export class HostedService {
       const release = this.state.pin(key), releaseWork = this.state.pinWork();
       this.lastJob = { status: 'resolving', language: track.lang };
       const started = performance.now();
+      let phase: ErrorPhase = 'request';
       try {
         const request = this.requests.get(catalogKey) || catalog.request;
         if (!request) throw new SafeError('reopen_episode_required');
         if (requestKey(request) !== catalogKey) throw new SafeError('catalog_context_mismatch');
+        phase = 'limit';
         this.state.consume(user.id, 'extractions', 6, 3600000);
+        phase = 'resolve';
         const file = await this.operations.resolve(request);
         if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
-        this.lastJob = { status: 'extracting', language: track.lang, completed: 0 };
+        this.lastJob = { status: 'extracting', language: track.lang, completed: 0 }; phase = 'extract';
         const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 8 }, track, (completed, total) => { this.lastJob = { status: 'extracting', language: track.lang, completed, total }; }, text => this.state.put(key, text, 'preview'));
         const text = hostedSrt(result.text);
         await this.state.put(key, text);
@@ -144,10 +157,10 @@ export class HostedService {
         this.state.record(user.id, 'extract', performance.now() - started);
         return text;
       } catch (error) {
-        this.state.record(user.id, 'extract_error', performance.now() - started);
+        this.fail(user, 'extract_error', started, phase, error);
         this.lastJob = { status: 'failed', language: track.lang, error: error instanceof SafeError ? error.code : 'extraction_failed' }; throw error;
       } finally { release(); releaseWork(); await this.housekeep(); }
-    });
+    }).catch(error => { this.fail(user, 'extract_error', submitted, 'queue', error); throw error; });
   }
   async caption(user: Installation, catalogKey: string, key: string, preview = false): Promise<string | null> {
     if (!/^[a-f0-9]{64}$/.test(catalogKey) || !/^[a-f0-9]{64}$/.test(key) || !this.state.permitted(user.id, key)) throw new SafeError('caption_not_authorized');

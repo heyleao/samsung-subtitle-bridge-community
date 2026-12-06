@@ -78,7 +78,7 @@ O cache de legendas completas tem limite de 256 MiB e expira após 48 horas sem 
 
 ### Medição e Atualização
 
-O `/health.json` privado mostra fila, cache e agregados diários de até 14 dias. Entregas HTTP concluídas contam como instalações ativas, não como pessoas únicas ou reprodução confirmada. Testes internos e instalações externas ficam separados; instalações antigas não classificadas não são presumidas externas. Não há envio de métricas ao mantenedor.
+O `/health.json` privado mostra fila, cache e agregados diários de até 14 dias. Entregas HTTP concluídas contam como instalações ativas, não como pessoas únicas ou reprodução confirmada. Testes internos e instalações externas ficam separados; instalações antigas não classificadas não são presumidas externas. Falhas são contadas por fase (`request`, `limit`, `queue`, `resolve`, `discover`, `extract`, `deliver`) e por um código fixo, como `rate_limited` ou `closed`; mensagens, caminhos e nomes de mídia nunca são gravados. Não há envio de métricas ao mantenedor.
 
 Compare separadamente cache, fila, resolução da fonte, descoberta, extração e entrega. Os intervalos de latência permitem estimar percentis, não medir percentis exatos. Não use o primeiro byte de uma resposta pendente como tempo de legenda pronta.
 

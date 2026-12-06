@@ -80,7 +80,7 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
           wait: () => service.caption(user, caption[1]!, caption[2]!), maxWaitMs: 390000,
           onDownload: () => service.state.record(user.id, 'delivery_complete', performance.now() - started),
         });
-        if (request.method === 'GET' && result !== 'sent') service.state.record(user.id, 'delivery_error', performance.now() - started);
+        if (request.method === 'GET' && result !== 'sent') service.state.record(user.id, 'delivery_error', performance.now() - started, { phase: 'deliver', code: result });
         return;
       }
       return send(404, { error: 'not_found' });

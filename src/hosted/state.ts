@@ -18,6 +18,16 @@ type CacheRow = { key: string; kind: Kind; bytes: number; touched: number };
 export type InstallationRole = 'internal' | 'external';
 export type Metric = 'catalog_hit' | 'catalog_cold' | 'catalog_error' | 'queue_wait' | 'resolve' | 'discover' | 'extract' | 'extract_error' | 'caption_hit' | 'delivery_complete' | 'delivery_preview' | 'delivery_error';
 const METRICS: Metric[] = ['catalog_hit', 'catalog_cold', 'catalog_error', 'queue_wait', 'resolve', 'discover', 'extract', 'extract_error', 'caption_hit', 'delivery_complete', 'delivery_preview', 'delivery_error'];
+export type ErrorPhase = 'request' | 'limit' | 'queue' | 'resolve' | 'discover' | 'extract' | 'deliver';
+const PHASES: ErrorPhase[] = ['request', 'limit', 'queue', 'resolve', 'discover', 'extract', 'deliver'];
+/** Reduce any failure to a bounded, non-identifying code: never a message, path, URL or media name. */
+export function errorCode(error: unknown): string {
+  if (error instanceof SafeError && /^[a-z][a-z0-9_]{0,63}$/.test(error.code)) return error.code;
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
+  if (error instanceof Error && error.name === 'AbortError') return 'aborted';
+  if (error instanceof SyntaxError) return 'invalid_json';
+  return 'unclassified';
+}
 const LATENCY_BUCKETS = [100, 500, 1000, 5000, 15000, 30000, 60000, 120000, 240000, 600000];
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -38,7 +48,8 @@ export class HostedState {
       CREATE TABLE IF NOT EXISTS installation_roles (owner TEXT PRIMARY KEY, role TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS signup_limits (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS signup_challenges (key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS telemetry (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, bucket INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, max_ms INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,bucket));`);
+      CREATE TABLE IF NOT EXISTS telemetry (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, bucket INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, max_ms INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,bucket));
+      CREATE TABLE IF NOT EXISTS telemetry_errors (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, phase TEXT NOT NULL, code TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,phase,code));`);
   }
   createInstallation(languages: string[], role: InstallationRole = 'internal', limit = 1000): { token: string; installation: Installation } {
     if (!Array.isArray(languages) || !languages.length || languages.length > 8 || languages.some(x => typeof x !== 'string' || !/^[a-z]{3}$/.test(x))) throw new SafeError('invalid_languages');
@@ -73,24 +84,27 @@ export class HostedState {
     if (!installation) return false;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const table of ['grants', 'usage', 'installation_roles', 'telemetry']) this.db.prepare(`DELETE FROM ${table} WHERE owner=?`).run(installation.id);
+      for (const table of ['grants', 'usage', 'installation_roles', 'telemetry', 'telemetry_errors']) this.db.prepare(`DELETE FROM ${table} WHERE owner=?`).run(installation.id);
       this.db.prepare('DELETE FROM installations WHERE id=?').run(installation.id);
       this.db.exec('COMMIT'); return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
-  record(owner: string, metric: Metric, elapsedMs = 0) {
+  record(owner: string, metric: Metric, elapsedMs = 0, failure?: { phase: ErrorPhase; code: string }) {
     if (!METRICS.includes(metric) || !Number.isFinite(elapsedMs) || elapsedMs < 0) throw new SafeError('invalid_metric');
+    if (failure && (!PHASES.includes(failure.phase) || !/^[a-z][a-z0-9_-]{0,63}$/.test(failure.code))) throw new SafeError('invalid_metric');
     if (!this.db.prepare('SELECT 1 FROM installations WHERE id=?').get(owner)) return;
     const ms = Math.min(3600000, Math.round(elapsedMs));
     const bucket = LATENCY_BUCKETS.find(limit => ms <= limit) ?? 3600000;
     this.db.prepare(`INSERT INTO telemetry VALUES(?,?,?,?,1,?,?) ON CONFLICT(day,owner,metric,bucket) DO UPDATE SET count=telemetry.count+1,total_ms=telemetry.total_ms+excluded.total_ms,max_ms=max(telemetry.max_ms,excluded.max_ms)`).run(Math.floor(this.now() / 86400000), owner, metric, bucket, ms, ms);
+    if (failure) this.db.prepare(`INSERT INTO telemetry_errors VALUES(?,?,?,?,?,1) ON CONFLICT(day,owner,metric,phase,code) DO UPDATE SET count=telemetry_errors.count+1`).run(Math.floor(this.now() / 86400000), owner, metric, failure.phase, failure.code);
   }
   telemetry(days = 7) {
     if (!Number.isInteger(days) || days < 1 || days > 14) throw new SafeError('invalid_metric_window');
     const first = Math.floor(this.now() / 86400000) - days + 1;
     const rows = this.db.prepare(`SELECT t.day,coalesce(r.role,'unclassified') AS role,t.metric,t.bucket,sum(t.count) AS count,sum(t.total_ms) AS total_ms,max(t.max_ms) AS max_ms FROM telemetry t LEFT JOIN installation_roles r ON r.owner=t.owner WHERE t.day>=? GROUP BY t.day,role,t.metric,t.bucket ORDER BY t.day,role,t.metric,t.bucket`).all(first);
     const active = this.db.prepare(`SELECT t.day,coalesce(r.role,'unclassified') AS role,count(DISTINCT t.owner) AS installations FROM telemetry t LEFT JOIN installation_roles r ON r.owner=t.owner WHERE t.day>=? AND t.metric='delivery_complete' GROUP BY t.day,role ORDER BY t.day,role`).all(first);
-    return { retentionDays: 14, windowDays: days, latencyBucketsMs: [...LATENCY_BUCKETS, 3600000], activeInstallations: active, measurements: rows };
+    const errors = this.db.prepare(`SELECT e.day,coalesce(r.role,'unclassified') AS role,e.metric,e.phase,e.code,sum(e.count) AS count FROM telemetry_errors e LEFT JOIN installation_roles r ON r.owner=e.owner WHERE e.day>=? GROUP BY e.day,role,e.metric,e.phase,e.code ORDER BY e.day,role,e.metric,count DESC`).all(first);
+    return { retentionDays: 14, windowDays: days, latencyBucketsMs: [...LATENCY_BUCKETS, 3600000], activeInstallations: active, measurements: rows, errors };
   }
   authenticate(token: string): Installation | undefined {
     if (!/^[a-f0-9]{64}$/.test(token)) return;
@@ -225,6 +239,7 @@ export class HostedState {
     this.db.prepare('DELETE FROM grants WHERE touched<=?').run(before);
     this.db.prepare('DELETE FROM usage WHERE owner NOT IN (SELECT id FROM installations)').run();
     this.db.prepare('DELETE FROM telemetry WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
+    this.db.prepare('DELETE FROM telemetry_errors WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
     this.db.prepare('DELETE FROM signup_limits WHERE window<?').run(Math.floor(this.now() / 3600000) - 24);
     this.db.prepare('DELETE FROM signup_challenges WHERE expires<=?').run(this.now());
     return { removed, bytes };

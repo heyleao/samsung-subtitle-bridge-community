@@ -11,7 +11,8 @@
     "build": "tsc -p vendor/mkv-core/tsconfig.json && tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "node dist/src/server.js",
-    "prepare-media": "node dist/src/prepare.js"
+    "prepare-media": "node dist/src/prepare.js",
+    "test": "tsc -p vendor/mkv-core/tsconfig.json && tsc -p tsconfig.test.json && node --test '.test-dist/test/**/*.test.js'"
   },
   "dependencies": {
     "@covil/mkv-core": "file:vendor/mkv-core",

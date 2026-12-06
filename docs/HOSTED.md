@@ -76,7 +76,7 @@ Completed subtitle cache has a 256 MiB budget and expires after 48 hours without
 
 ### Measurements And Updates
 
-Private health reports contain daily aggregates retained for 14 days. Completed HTTP deliveries identify active installations, not unique people or confirmed rendering. Internal tests and external installations are separate; legacy unclassified installations are not presumed external. Metrics stay on your server.
+Private health reports contain daily aggregates retained for 14 days. Completed HTTP deliveries identify active installations, not unique people or confirmed rendering. Internal tests and external installations are separate; legacy unclassified installations are not presumed external. Failures are counted by phase (`request`, `limit`, `queue`, `resolve`, `discover`, `extract`, `deliver`) and a fixed error code such as `rate_limited` or `closed`; messages, paths and media names are never stored. Metrics stay on your server.
 
 Compare cache hits, queue wait, source resolution, discovery, extraction and delivery separately. Histogram buckets estimate percentile bounds, not exact percentiles. The first byte of a pending response is not subtitle-ready time.
 
