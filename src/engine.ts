@@ -163,16 +163,27 @@ export function createRangeFetch(expectedUrl: string, signal: AbortSignal, fetch
     if (stats.bytes + size > 64 * 1024 * 1024 || ++stats.requests > 2000) throw new SafeError('extraction_budget');
     stats.bytes += size;
     try {
-    const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
-    if (response.status >= 500 && attempt + 1 < attempts) { await response.body?.cancel(); await delay(500 * (attempt + 1), undefined, { signal }); continue; }
-    const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
-    if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) > end || Number(range[2]) < start) { await response.body?.cancel(); throw new SafeError('invalid_partial_response'); }
-    if (expectedSize !== undefined && Number(range[3]) !== expectedSize) { await response.body?.cancel(); throw new SafeError('media_size_changed'); }
-    const bytes = await boundedBody(response, size);
-    if (bytes.length !== Number(range[2]) - start + 1) throw new SafeError('truncated_partial_response');
-    return new Response(bytes as BodyInit, { status: 206, headers: response.headers });
+      const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
+      if (response.status === 503 || response.status === 504 || response.status === 429) {
+        await response.body?.cancel();
+        throw new SafeError(response.status === 429 ? 'extraction_budget' : 'range_upstream_unavailable');
+      }
+      const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+      if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) > end || Number(range[2]) < start) { await response.body?.cancel(); throw new SafeError('invalid_partial_response'); }
+      if (expectedSize !== undefined && Number(range[3]) !== expectedSize) { await response.body?.cancel(); throw new SafeError('media_size_changed'); }
+      const bytes = await boundedBody(response, size);
+      if (bytes.length !== Number(range[2]) - start + 1) throw new SafeError('truncated_partial_response');
+      return new Response(bytes as BodyInit, { status: 206, headers: response.headers });
     } catch (error) {
-      if (signal.aborted || attempt + 1 >= attempts || !(error instanceof Error) || !['TypeError', 'TimeoutError', 'AbortError'].includes(error.name)) throw error;
+      signal.throwIfAborted();
+      const retryable = error instanceof SafeError
+        ? error.code === 'range_upstream_unavailable' || error.code === 'truncated_partial_response'
+        : error instanceof Error && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name);
+      if (!retryable) throw error;
+      if (attempt + 1 >= attempts) {
+        if (attempts === 1) throw error;
+        throw new SafeError('range_upstream_unavailable');
+      }
       await delay(500 * (attempt + 1), undefined, { signal });
     }
     }

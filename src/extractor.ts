@@ -29,7 +29,7 @@ export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath:
 
 async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   const url = mediaUrl(config.engineUrl, file);
-  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? { attempts: 3, timeoutMs: 45000 } : {});
+  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? { attempts: 3, timeoutMs: 20000 } : {});
   const reader = new RangeReader(url, { allowFullDownload: false, fetch: range.fetch, readAheadSize: 4096 });
   await reader.init();
   if (reader.size !== file.size) throw new SafeError('media_size_changed');

@@ -11,6 +11,8 @@ type Options = { backend: string; authorization: string; provider?: typeof torre
   maxMediaBytes?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
 const MAX_RANGE = 8 * 1024 * 1024;
 const MAX_BYTES = 64 * 1024 * 1024;
+// Finish with a classified response before the extraction client's 20s deadline.
+const STREAM_TIMEOUT_MS = 18000;
 export const MAX_PARALLEL_RANGES = 8;
 
 export class EngineError extends Error {
@@ -77,11 +79,17 @@ export function createTorrentAdapter(options: Options) {
   let active = 0;
   let closed = false;
   let faulted = false;
+  const rangeFailures = { temporary: 0, invalid: 0, budget: 0 };
   const pendingControllers = new Set<AbortController>();
-  async function backend(path: string, init: RequestInit = {}, timeout = 20000) {
-    const response = await fetcher(new URL(path, origin), { ...init, redirect: 'error', signal: init.signal || AbortSignal.timeout(timeout), headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: options.authorization } });
+  function backendResponse(path: string, init: RequestInit = {}, timeout = 20000) {
+    return fetcher(new URL(path, origin), { ...init, redirect: 'error', signal: init.signal || AbortSignal.timeout(timeout), headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: options.authorization } });
+  }
+  async function checked(response: Response) {
     if (!response.ok) { await response.body?.cancel(); throw new EngineError('torrent_backend_unavailable', 503); }
     return response;
+  }
+  async function backend(path: string, init?: RequestInit, timeout?: number) {
+    return checked(await backendResponse(path, init, timeout));
   }
   async function json(path: string, init?: RequestInit, timeout?: number) {
     return JSON.parse((await bounded(await backend(path, init, timeout), 2 * 1024 * 1024)).toString('utf8'));
@@ -114,14 +122,24 @@ export function createTorrentAdapter(options: Options) {
     // Stremio's lookup checksum is combined with exact name and size, not treated as cryptographic authenticity.
     if (openSubtitlesHash(head.value, tail.value, file.length) !== extra.videoHash.toLowerCase()) throw new EngineError('source_fingerprint_mismatch', 409);
   }
+  async function discard(hash: string, addSettled = true) {
+    try { await json(`/torrents/${hash}/delete`, { method: 'POST' }); }
+    catch (error) {
+      if (!addSettled) throw error;
+      // A settled add can fail before rqbit registers the torrent. Check the
+      // dedicated engine's inventory instead of relying on its delete status.
+      const list = await json('/torrents', undefined, 2000);
+      if (!Array.isArray(list?.torrents) || list.torrents.length !== 0) throw error;
+    }
+    await options.pieceCache?.clear();
+  }
   async function retire() {
     if (!entry) return;
     if (active) throw new EngineError('torrent_busy', 429);
     const old = entry;
     entry = undefined;
-    try { await json(`/torrents/${old.hash}/delete`, { method: 'POST' }); }
+    try { await discard(old.hash); }
     catch (error) { faulted = true; throw error; }
-    await options.pieceCache?.clear();
   }
   async function resolve(type: string, id: string, extra: Extra) {
     validateExtra(extra);
@@ -155,11 +173,14 @@ export function createTorrentAdapter(options: Options) {
         await retire();
         // Metadata may arrive before file initialization completes. Stay paused until
         // selection is cleared, so large files cannot race into background downloads.
+        const remaining = until - Date.now();
+        if (remaining <= 1000) throw new EngineError('source_verification_timeout', 503);
+        const metadataTimeout = Math.min(60000, remaining - 1000);
+        let addSettled = false;
         try {
-          const remaining = until - Date.now();
-          if (remaining <= 0) throw new EngineError('source_verification_timeout', 503);
-          const metadataTimeout = Math.min(60000, remaining);
-          const data = await json(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${metadataTimeout}`, { method: 'POST', body: `magnet:?xt=urn:btih:${source.infoHash}` }, metadataTimeout);
+          const added = await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${metadataTimeout}`, { method: 'POST', body: `magnet:?xt=urn:btih:${source.infoHash}` }, metadataTimeout + 1000);
+          addSettled = true;
+          const data = JSON.parse((await bounded(await checked(added), 2 * 1024 * 1024)).toString('utf8'));
           await waitForState(source.infoHash, 'paused', until);
           await json(`/torrents/${source.infoHash}/update_only_files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ only_files: [] }) });
           const details = data.details || data;
@@ -181,7 +202,7 @@ export function createTorrentAdapter(options: Options) {
           entry = { hash: source.infoHash, index: source.fileIdx, files, touched: Date.now(), bytes: verify ? 131072 : 0, requestKey: key, ...(verify ? { verifiedHash: extra.videoHash!.toLowerCase() } : {}) };
           return inventory();
         } catch (error) {
-          await json(`/torrents/${source.infoHash}/delete`, { method: 'POST' }).then(() => options.pieceCache?.clear()).catch(() => { faulted = true; });
+          await discard(source.infoHash, addSettled).catch(() => { faulted = true; });
           lastError = error;
           const retryable = error instanceof EngineError && ['source_identity_mismatch', 'source_fingerprint_mismatch', 'torrent_backend_unavailable', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'media_piece_cache_budget', 'torrent_metadata_budget'].includes(error.code) || error instanceof Error && ['TimeoutError', 'TypeError'].includes(error.name);
           if (!verify || faulted || !retryable || Date.now() >= until) throw error;
@@ -219,7 +240,7 @@ export function createTorrentAdapter(options: Options) {
       if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress || '') || request.headers.origin) throw new EngineError('local_service_only', 403);
       if (request.method === 'GET' && request.url === '/health') {
         if (faulted) throw new EngineError('engine_recovery_required', 503);
-        await json('/'); return reply(200, { ready: true, mode: 'torrent', active, managed: Number(!!entry) });
+        await json('/', undefined, 2000); return reply(200, { ready: true, mode: 'torrent', active, managed: Number(!!entry) });
       }
       if (request.method === 'GET' && request.url === '/stats.json') return reply(200, inventory());
       if (request.method === 'GET' && request.url === '/metrics') {
@@ -227,7 +248,7 @@ export function createTorrentAdapter(options: Options) {
         const verified = Number(data?.live?.snapshot?.downloaded_and_checked_bytes);
         return reply(200, { active, managed: Number(!!entry), rangeBytes: entry?.bytes || 0,
           pieceCacheBytes: options.pieceCache ? await options.pieceCache.bytes() : null,
-          verifiedTorrentBytes: Number.isSafeInteger(verified) && verified >= 0 ? verified : null });
+          verifiedTorrentBytes: Number.isSafeInteger(verified) && verified >= 0 ? verified : null, rangeFailures });
       }
       if (request.method === 'POST' && request.url === '/resolve') {
         const value = await body(request);
@@ -249,7 +270,8 @@ export function createTorrentAdapter(options: Options) {
       if (!range) throw new EngineError('bounded_range_required', 416);
       const start = Number(range[1]), end = Math.min(Number(range[2]), file.length - 1), bytes = end - start + 1;
       if (start > end || bytes < 1 || bytes > MAX_RANGE) throw new EngineError('range_budget', 416);
-      if (active >= MAX_PARALLEL_RANGES || entry.bytes + bytes > MAX_BYTES) throw new EngineError('extraction_budget', 429);
+      if (active >= MAX_PARALLEL_RANGES) { rangeFailures.temporary++; throw new EngineError('range_busy', 503); }
+      if (entry.bytes + bytes > MAX_BYTES) { rangeFailures.budget++; throw new EngineError('extraction_budget', 429); }
       active++;
       entry.bytes += bytes;
       entry.touched = Date.now();
@@ -258,13 +280,26 @@ export function createTorrentAdapter(options: Options) {
       const disconnected = () => { if (!response.writableFinished) controller.abort(); };
       response.once('close', disconnected);
       try {
-        await options.pieceCache?.check();
-        const upstream = await backend(`/torrents/${entry.hash}/stream/${fileIndex}`, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(44000)]) });
+        try { await options.pieceCache?.check(); } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'piece_cache_budget') throw error;
+          throw new EngineError('extraction_budget', 429);
+        }
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(STREAM_TIMEOUT_MS)]);
+        const upstream = await backendResponse(`/torrents/${entry.hash}/stream/${fileIndex}`, { headers: { Range: `bytes=${start}-${end}` }, signal });
+        if ([500, 502, 503, 504].includes(upstream.status)) {
+          await upstream.body?.cancel();
+          throw new EngineError('range_upstream_unavailable', 503);
+        }
         if (upstream.status !== 206 || upstream.headers.get('content-range') !== `bytes ${start}-${end}/${file.length}`) { await upstream.body?.cancel(); throw new EngineError('invalid_partial_response', 502); }
         const result = await bounded(upstream, bytes);
-        if (result.length !== bytes) throw new EngineError('truncated_range', 502);
+        if (result.length !== bytes) throw new EngineError('truncated_range', 503);
         response.writeHead(206, { 'content-range': `bytes ${start}-${end}/${file.length}`, 'content-length': result.length, 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
         response.end(result);
+      } catch (error) {
+        if (error instanceof EngineError && error.status === 429) rangeFailures.budget++;
+        else if (error instanceof EngineError && error.status === 502) rangeFailures.invalid++;
+        else if (!controller.signal.aborted) rangeFailures.temporary++;
+        throw error;
       } finally { active--; pendingControllers.delete(controller); response.off('close', disconnected); }
     } catch (error) {
       if (!response.headersSent && !response.destroyed) reply(error instanceof EngineError ? error.status : 503, { error: error instanceof EngineError ? error.code : 'engine_unavailable' });

@@ -60,6 +60,6 @@ COPY torrent-engine/RQBIT-LICENSE /app/licenses/RQBIT-LICENSE
 ENV HOSTED_CONFIG=/run/secrets/hosted_config.json HOSTED_INVITE_FILE=/run/secrets/hosted_invite
 ENTRYPOINT ["node", "--experimental-strip-types", "/app/torrent-engine/hosted-main.ts"]
 CMD []
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD node -e "fetch('http://127.0.0.1:7019/health.json',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD node -e "Promise.all(['http://127.0.0.1:7019/health.json','http://127.0.0.1:11470/health'].map(url=>fetch(url,{signal:AbortSignal.timeout(3000)}))).then(responses=>process.exit(responses.every(r=>r.ok)?0:1)).catch(()=>process.exit(1))"
 
 FROM bridge-runtime AS runtime
