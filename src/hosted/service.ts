@@ -27,13 +27,16 @@ export function requestKey(request: MediaRequest): string {
   return createHash('sha256').update(JSON.stringify([type, id, extra.filename.normalize('NFC'), extra.videoSize || null, extra.videoHash?.toLowerCase() || null])).digest('hex');
 }
 
+/** A 1.5 GiB segment each: enough for 8 GiB files with headroom for re-downloaded edge pieces. */
+const MAX_SEGMENTS = 8;
+
 export class HostedService {
   readonly queue = new FairQueue();
   private readonly engine: Engine;
   private readonly operations: Operations;
   private readonly requests = new Map<string, MediaRequest>();
   private timer: NodeJS.Timeout;
-  private lastJob: { status: string; language?: string; completed?: number; total?: number; error?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean } | null = null;
+  private lastJob: { status: string; language?: string; completed?: number; total?: number; segment?: number; error?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean } | null = null;
   private lastCatalog: { status: string; hasVideoHash: boolean; hasVideoSize: boolean; error?: string } | null = null;
   readonly metrics = { catalogsCached: 0, captionsCached: 0, cleanupRuns: 0, cleanupErrors: 0, removedFiles: 0, removedBytes: 0 };
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
@@ -50,6 +53,14 @@ export class HostedService {
     if (typeof error === 'object' && error !== null) { if (recordedFailures.has(error)) return; recordedFailures.add(error); }
     try { this.state.record(user.id, metric, performance.now() - started, { phase, code: errorCode(error) }); } catch { /* Telemetry must never mask the original failure. */ }
   }
+  /** In-flight ranges of an aborted segment settle within the adapter's stream timeout. */
+  private async releaseWhenIdle() {
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.operations.release!(); }
+      catch (error) { if (attempt >= 24) throw new SafeError('segment_release_failed'); await new Promise(yes => setTimeout(yes, this.segmentRetryMs)); }
+    }
+  }
+  segmentRetryMs = 1000;
   private remember(key: string, request: MediaRequest) {
     this.requests.delete(key); this.requests.set(key, request);
     if (this.requests.size > 2000) this.requests.delete(this.requests.keys().next().value!);
@@ -143,24 +154,47 @@ export class HostedService {
         if (requestKey(request) !== catalogKey) throw new SafeError('catalog_context_mismatch');
         phase = 'limit';
         this.state.consume(user.id, 'extractions', 6, 3600000);
-        phase = 'resolve';
-        const file = await this.operations.resolve(request);
-        if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
+        const resolveSource = async () => {
+          phase = 'resolve';
+          const file = await this.operations.resolve(request);
+          if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
+          return file;
+        };
+        let file = await resolveSource();
         this.lastJob = { status: 'extracting', language: track.lang, completed: 0 }; phase = 'extract';
-        const downloadedBefore = await this.operations.downloadedBytes?.() ?? null, extracting = performance.now();
-        const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 8 }, track, (completed, total) => { this.lastJob = { status: 'extracting', language: track.lang, completed, total }; }, text => this.state.put(key, text, 'preview'));
-        // Read the torrent counter before release() retires the torrent and resets it.
-        const downloadedAfter = await this.operations.downloadedBytes?.() ?? null;
+        const extracting = performance.now();
+        let downloaded: number | null = 0, progressed = 0, segment = 1;
+        const counter = async () => this.operations.downloadedBytes ? await this.operations.downloadedBytes().catch(() => null) : null;
+        let result: Awaited<ReturnType<Operations['extract']>>;
+        for (;;) {
+          const before = await counter(), mark = progressed;
+          // Read the torrent counter before release() retires the torrent and resets it.
+          const count = async () => { const after = await counter(); downloaded = downloaded !== null && before !== null && after !== null && after >= before ? downloaded + after - before : null; };
+          try {
+            result = await this.operations.extract(file, { ...this.config, subtitleReaders: 12 }, track, (completed, total) => { progressed = completed; this.lastJob = { status: 'extracting', language: track.lang, completed, total, segment }; }, text => this.state.put(key, text, 'preview'));
+            await count(); break;
+          } catch (error) {
+            // The piece cache filled before the track finished: the checkpoint keeps every
+            // validated block, so drop this torrent's pieces and resume from the next block.
+            if (!(error instanceof SafeError && error.code === 'segment_budget')) throw error;
+            await count();
+            if (progressed <= mark) throw new SafeError('segment_no_progress');
+            if (segment >= MAX_SEGMENTS || !this.operations.release) throw new SafeError('segment_limit');
+            segment++;
+            this.lastJob = { status: 'segmenting', language: track.lang, completed: progressed, segment };
+            await this.releaseWhenIdle();
+            file = await resolveSource(); phase = 'extract';
+          }
+        }
         const text = hostedSrt(result.text);
         await this.state.put(key, text);
         if (await this.state.read(key) !== text) throw new SafeError('cache_verification_failed');
         if (result.checkpointKey) await discardCompletedCheckpoint(this.config, result.checkpointKey).catch(() => { this.metrics.cleanupErrors++; });
         if (!this.queue.status.queued) await this.operations.release?.().catch(() => { this.metrics.cleanupErrors++; });
-        this.lastJob = { status: 'ready', language: track.lang, completed: result.cues, source: result.source || 'mkv', sidecarFallback: result.sidecarFallback };
+        this.lastJob = { status: 'ready', language: track.lang, completed: result.cues, segment, source: result.source || 'mkv', sidecarFallback: result.sidecarFallback };
         this.state.record(user.id, 'extract', performance.now() - started);
         try {
-          this.state.recordExtraction({ fileBytes: file.size, rangeBytes: result.reads.bytes, requests: result.reads.requests, cues: result.cues, elapsedMs: performance.now() - extracting, source: result.source || 'mkv',
-            downloadedBytes: downloadedBefore !== null && downloadedAfter !== null && downloadedAfter >= downloadedBefore ? downloadedAfter - downloadedBefore : null });
+          this.state.recordExtraction({ fileBytes: file.size, rangeBytes: result.reads.bytes, requests: result.reads.requests, cues: result.cues, elapsedMs: performance.now() - extracting, source: result.source || 'mkv', downloadedBytes: downloaded, segments: segment });
         } catch { this.metrics.cleanupErrors++; }
         return text;
       } catch (error) {

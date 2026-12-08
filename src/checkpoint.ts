@@ -49,7 +49,7 @@ export class SubtitleCheckpoint {
     this.path = join(config.cacheDirectory, 'checkpoints', key + '.json');
   }
   static async load(config: Config, identity: string, total: number, track: number): Promise<SubtitleCheckpoint> {
-    if (!Number.isInteger(total) || total < 1 || total > 3000) throw new SafeError('checkpoint_invalid');
+    if (!Number.isInteger(total) || total < 1 || total > 6000) throw new SafeError('checkpoint_invalid');
     const checkpoint = new SubtitleCheckpoint(config, identity, total, track);
     let handle;
     try { handle = await open(checkpoint.path, 'r'); }

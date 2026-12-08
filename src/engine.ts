@@ -170,10 +170,11 @@ export function createRangeFetch(expectedUrl: string, signal: AbortSignal, fetch
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || size < 1 || size > 8 * 1024 * 1024) throw new SafeError('extraction_budget');
     for (let attempt = 0; attempt < attempts; attempt++) {
     signal.throwIfAborted();
-    if (stats.bytes + size > 64 * 1024 * 1024 || ++stats.requests > 2000) throw new SafeError('extraction_budget');
+    if (stats.bytes + size > 128 * 1024 * 1024 || ++stats.requests > 8000) throw new SafeError('extraction_budget');
     stats.bytes += size;
     try {
       const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
+      if (response.status === 507) { await response.body?.cancel(); throw new SafeError('segment_budget'); }
       if (response.status === 503 || response.status === 504 || response.status === 429) {
         await response.body?.cancel();
         throw new SafeError(response.status === 429 ? 'extraction_budget' : 'range_upstream_unavailable');

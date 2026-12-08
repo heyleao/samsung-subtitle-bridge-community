@@ -11,6 +11,9 @@ import { verifiedClusterHeaders } from './cluster-headers.js';
 import type { Config, MediaFile, SubtitleTrack } from './types.js';
 import { SafeError } from './types.js';
 
+/** Indexed caption blocks per track; long series episodes with signs/karaoke exceed 3000. */
+export const MAX_INDEXED_CUES = 6000;
+
 type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; cues: number; checkpointKey?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean };
 
 export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath: string): Promise<string> {
@@ -45,7 +48,7 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   for (const track of tracks) {
     if (!Number.isSafeInteger(track.trackNumber) || track.trackNumber < 1 || (track.language?.length || 0) > 80) continue;
     const entries = allCues.filter(c => c.track === track.trackNumber);
-    if (!entries.length || entries.length > 3000 || entries.some(c => c.relativePosition === undefined)) continue;
+    if (!entries.length || entries.length > MAX_INDEXED_CUES || entries.some(c => c.relativePosition === undefined)) continue;
     const language = subtitleLanguage(track.language);
     const brazil = language.code === 'por' && /brazil|brasil|pt.?br/i.test(track.trackName || '');
     descriptors.push({ number: track.trackNumber, codec: track.codecId, language: track.language || 'und', lang: language.code,
@@ -79,7 +82,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   const entries = allCues.filter(c => c.track === track.trackNumber);
   if (entries.some((entry, index) => index > 0 && entry.time < entries[index - 1]!.time)) throw new SafeError('subtitle_index_order');
   if (!entries.length || entries.some(c => c.relativePosition === undefined)) throw new SafeError('direct_subtitle_index_required');
-  if (entries.length > 3000) throw new SafeError('subtitle_index_budget');
+  if (entries.length > MAX_INDEXED_CUES) throw new SafeError('subtitle_index_budget');
   let sidecarFallback = false;
   // Only one unambiguous embedded track may use the corresponding full sidecar.
   // Other languages and forced/sign-only variants retain their original MKV path.
@@ -176,7 +179,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
       throw error;
     }
   }
-  const maxReaders = config.engineMode === 'torrent' ? 8 : 12;
+  const maxReaders = 12;
   const readers = config.subtitleReaders ?? maxReaders;
   if (!Number.isInteger(readers) || readers < 1 || readers > maxReaders) throw new SafeError('invalid_reader_limit');
   await Promise.allSettled(Array.from({ length: Math.min(readers, jobs.length) }, (_, index) => worker(index)));

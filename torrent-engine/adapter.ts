@@ -8,12 +8,13 @@ type Source = { infoHash: string; fileIdx: number };
 type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
 type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; fetcher?: typeof fetch; port?: number;
-  maxMediaBytes?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
+  maxMediaBytes?: number; segmentBytes?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
 const MAX_RANGE = 8 * 1024 * 1024;
-const MAX_BYTES = 64 * 1024 * 1024;
+// Per torrent entry; a segmented extraction starts a fresh entry for each segment.
+const MAX_BYTES = 128 * 1024 * 1024;
 // Finish with a classified response before the extraction client's 20s deadline.
 const STREAM_TIMEOUT_MS = 18000;
-export const MAX_PARALLEL_RANGES = 8;
+export const MAX_PARALLEL_RANGES = 12;
 
 /** Coarse size class for a rejected file: enough to size the limit, never the exact size. */
 export function mediaTooLargeCode(bytes: number) {
@@ -84,7 +85,7 @@ export function createTorrentAdapter(options: Options) {
   let active = 0;
   let closed = false;
   let faulted = false;
-  const rangeFailures = { temporary: 0, invalid: 0, budget: 0 };
+  const rangeFailures = { temporary: 0, invalid: 0, budget: 0, segment: 0 };
   const pendingControllers = new Set<AbortController>();
   function backendResponse(path: string, init: RequestInit = {}, timeout = 20000) {
     return fetcher(new URL(path, origin), { ...init, redirect: 'error', signal: init.signal || AbortSignal.timeout(timeout), headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: options.authorization } });
@@ -289,6 +290,11 @@ export function createTorrentAdapter(options: Options) {
           if (!(error instanceof Error) || error.message !== 'piece_cache_budget') throw error;
           throw new EngineError('extraction_budget', 429);
         }
+        // Soft limit below the hard guard: the caller keeps its checkpoint, retires
+        // this torrent (clearing its pieces) and resumes the next segment.
+        if (options.pieceCache && options.segmentBytes && await options.pieceCache.bytes() >= options.segmentBytes) {
+          rangeFailures.segment++; throw new EngineError('segment_budget', 507);
+        }
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(STREAM_TIMEOUT_MS)]);
         const upstream = await backendResponse(`/torrents/${entry.hash}/stream/${fileIndex}`, { headers: { Range: `bytes=${start}-${end}` }, signal });
         if ([500, 502, 503, 504].includes(upstream.status)) {
@@ -301,7 +307,8 @@ export function createTorrentAdapter(options: Options) {
         response.writeHead(206, { 'content-range': `bytes ${start}-${end}/${file.length}`, 'content-length': result.length, 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
         response.end(result);
       } catch (error) {
-        if (error instanceof EngineError && error.status === 429) rangeFailures.budget++;
+        if (error instanceof EngineError && error.code === 'segment_budget') { /* counted above */ }
+        else if (error instanceof EngineError && error.status === 429) rangeFailures.budget++;
         else if (error instanceof EngineError && error.status === 502) rangeFailures.invalid++;
         else if (!controller.signal.aborted) rangeFailures.temporary++;
         throw error;
@@ -311,7 +318,7 @@ export function createTorrentAdapter(options: Options) {
       else response.destroy();
     }
   });
-  server.maxConnections = 16;
+  server.maxConnections = 20;
   server.requestTimeout = 70000;
   server.headersTimeout = 5000;
   const timer = setInterval(() => {
