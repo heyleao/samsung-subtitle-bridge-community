@@ -87,3 +87,19 @@ test('the engine segment signal is surfaced as segment_budget and not retried', 
   await assert.rejects(range.fetch('http://127.0.0.1:11470/x', { headers: { Range: 'bytes=0-9' } }), (error: unknown) => error instanceof SafeError && error.code === 'segment_budget');
   assert.equal(requests, 1);
 });
+
+test('a timed-out caption group is retried later with fewer readers, but not forever', async () => {
+  const { slowSwarmPolicy, MAX_GROUP_REQUEUES } = await import('../src/extractor.js');
+  const jobs = [[0], [1, 2]], controller = new AbortController();
+  const policy = slowSwarmPolicy(12, jobs, controller.signal);
+  const slow = new SafeError('range_upstream_unavailable');
+  assert.equal(policy.requeue(jobs[1]!, slow), true);
+  assert.deepEqual(jobs.at(-1), [1, 2]);
+  assert.deepEqual([policy.allowed, policy.requeued], [6, 1]);
+  for (let i = 1; i < MAX_GROUP_REQUEUES; i++) assert.equal(policy.requeue(jobs[1]!, slow), true);
+  assert.equal(policy.allowed, 2, 'never below two readers');
+  assert.equal(policy.requeue(jobs[1]!, slow), false, 'a group that keeps failing aborts the extraction');
+  assert.equal(policy.requeue(jobs[0]!, new SafeError('subtitle_block_missing')), false, 'corrupt data is never retried');
+  controller.abort();
+  assert.equal(policy.requeue(jobs[0]!, slow), false, 'the extraction deadline still wins');
+});
