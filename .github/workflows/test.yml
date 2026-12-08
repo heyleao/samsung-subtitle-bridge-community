@@ -16,3 +16,4 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run typecheck
+      - run: npx tsc --noEmit -p tsconfig.torrent.json

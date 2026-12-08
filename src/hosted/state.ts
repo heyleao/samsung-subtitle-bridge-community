@@ -28,6 +28,9 @@ export function errorCode(error: unknown): string {
   if (error instanceof SyntaxError) return 'invalid_json';
   return 'unclassified';
 }
+/** One completed extraction, without owner, media name or exact size. */
+export type ExtractionSample = { fileBytes: number; downloadedBytes: number | null; rangeBytes: number; requests: number; cues: number; elapsedMs: number; source: 'sidecar' | 'mkv' };
+const MIB = 1024 * 1024;
 const LATENCY_BUCKETS = [100, 500, 1000, 5000, 15000, 30000, 60000, 120000, 240000, 600000];
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -49,6 +52,7 @@ export class HostedState {
       CREATE TABLE IF NOT EXISTS signup_limits (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS signup_challenges (key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS telemetry (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, bucket INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, max_ms INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,bucket));
+      CREATE TABLE IF NOT EXISTS extraction_samples (at INTEGER NOT NULL, size_class_mib INTEGER NOT NULL, downloaded_mib INTEGER, range_kib INTEGER NOT NULL, requests INTEGER NOT NULL, cues INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, source TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS telemetry_errors (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, phase TEXT NOT NULL, code TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,phase,code));`);
   }
   createInstallation(languages: string[], role: InstallationRole = 'internal', limit = 1000): { token: string; installation: Installation } {
@@ -98,13 +102,23 @@ export class HostedState {
     this.db.prepare(`INSERT INTO telemetry VALUES(?,?,?,?,1,?,?) ON CONFLICT(day,owner,metric,bucket) DO UPDATE SET count=telemetry.count+1,total_ms=telemetry.total_ms+excluded.total_ms,max_ms=max(telemetry.max_ms,excluded.max_ms)`).run(Math.floor(this.now() / 86400000), owner, metric, bucket, ms, ms);
     if (failure) this.db.prepare(`INSERT INTO telemetry_errors VALUES(?,?,?,?,?,1) ON CONFLICT(day,owner,metric,phase,code) DO UPDATE SET count=telemetry_errors.count+1`).run(Math.floor(this.now() / 86400000), owner, metric, failure.phase, failure.code);
   }
+  recordExtraction(sample: ExtractionSample) {
+    const whole = (n: number) => Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    if (!['sidecar', 'mkv'].includes(sample.source)) throw new SafeError('invalid_metric');
+    // 256 MiB size classes: enough to size limits, too coarse to identify a release.
+    const sizeClass = Math.ceil(whole(sample.fileBytes) / (256 * MIB)) * 256;
+    const downloaded = sample.downloadedBytes === null ? null : Math.round(whole(sample.downloadedBytes) / MIB);
+    this.db.prepare('INSERT INTO extraction_samples VALUES(?,?,?,?,?,?,?,?)').run(this.now(), sizeClass, downloaded, Math.round(whole(sample.rangeBytes) / 1024), whole(sample.requests), whole(sample.cues), Math.min(whole(sample.elapsedMs), 3600000), sample.source);
+    this.db.prepare('DELETE FROM extraction_samples WHERE rowid NOT IN (SELECT rowid FROM extraction_samples ORDER BY at DESC LIMIT 500)').run();
+  }
   telemetry(days = 7) {
     if (!Number.isInteger(days) || days < 1 || days > 14) throw new SafeError('invalid_metric_window');
     const first = Math.floor(this.now() / 86400000) - days + 1;
     const rows = this.db.prepare(`SELECT t.day,coalesce(r.role,'unclassified') AS role,t.metric,t.bucket,sum(t.count) AS count,sum(t.total_ms) AS total_ms,max(t.max_ms) AS max_ms FROM telemetry t LEFT JOIN installation_roles r ON r.owner=t.owner WHERE t.day>=? GROUP BY t.day,role,t.metric,t.bucket ORDER BY t.day,role,t.metric,t.bucket`).all(first);
     const active = this.db.prepare(`SELECT t.day,coalesce(r.role,'unclassified') AS role,count(DISTINCT t.owner) AS installations FROM telemetry t LEFT JOIN installation_roles r ON r.owner=t.owner WHERE t.day>=? AND t.metric='delivery_complete' GROUP BY t.day,role ORDER BY t.day,role`).all(first);
     const errors = this.db.prepare(`SELECT e.day,coalesce(r.role,'unclassified') AS role,e.metric,e.phase,e.code,sum(e.count) AS count FROM telemetry_errors e LEFT JOIN installation_roles r ON r.owner=e.owner WHERE e.day>=? GROUP BY e.day,role,e.metric,e.phase,e.code ORDER BY e.day,role,e.metric,count DESC`).all(first);
-    return { retentionDays: 14, windowDays: days, latencyBucketsMs: [...LATENCY_BUCKETS, 3600000], activeInstallations: active, measurements: rows, errors };
+    const extractions = this.db.prepare(`SELECT at,size_class_mib AS sizeClassMiB,downloaded_mib AS downloadedMiB,range_kib AS rangeKiB,requests,cues,elapsed_ms AS elapsedMs,source FROM extraction_samples WHERE at>=? ORDER BY at DESC LIMIT 50`).all(first * 86400000);
+    return { retentionDays: 14, windowDays: days, latencyBucketsMs: [...LATENCY_BUCKETS, 3600000], activeInstallations: active, measurements: rows, errors, extractions };
   }
   authenticate(token: string): Installation | undefined {
     if (!/^[a-f0-9]{64}$/.test(token)) return;
@@ -240,6 +254,7 @@ export class HostedState {
     this.db.prepare('DELETE FROM usage WHERE owner NOT IN (SELECT id FROM installations)').run();
     this.db.prepare('DELETE FROM telemetry WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
     this.db.prepare('DELETE FROM telemetry_errors WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
+    this.db.prepare('DELETE FROM extraction_samples WHERE at<?').run((Math.floor(this.now() / 86400000) - 13) * 86400000);
     this.db.prepare('DELETE FROM signup_limits WHERE window<?').run(Math.floor(this.now() / 3600000) - 24);
     this.db.prepare('DELETE FROM signup_challenges WHERE expires<=?').run(this.now());
     return { removed, bytes };

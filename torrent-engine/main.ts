@@ -9,6 +9,14 @@ const diskCache = process.env.SSB_PIECE_CACHE_MODE === 'disk' ? await ownedPiece
 const password = randomBytes(32).toString('hex');
 // Every waiting HTTP range owns an I/O permit; leave permits for piece writes.
 const blockingSlots = MAX_PARALLEL_RANGES + 8;
+// Bounded operator overrides; defaults were raised from 6 MiB/s / 24 peers after cold
+// extractions matched the old download cap. Invalid values fall back to the default.
+function bounded(name: string, fallback: number, min: number, max: number) {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+}
+const downloadMiBps = bounded('SSB_DOWNLOAD_MIBPS', diskCache ? 24 : 4, 1, 64);
+const peerLimit = bounded('SSB_PEER_LIMIT', 48, 8, 96);
 const discovery: string[] = ['--disable-trackers'];
 if (process.env.SSB_PUBLIC_TRACKER === 'opentrackr') {
   try {
@@ -21,9 +29,9 @@ if (process.env.SSB_PUBLIC_TRACKER === 'opentrackr') {
 const child = spawn('/usr/local/bin/rqbit', [
   '-v', 'error', '--http-api-listen-addr', '127.0.0.1:3030', '--http-api-max-upload-size', '1048576',
   '--disable-tcp-listen', '--disable-lsd', ...discovery, '--disable-upnp-port-forward',
-  '--disable-dht-persistence', '--ipv4-only', '--peer-limit', '24', '--worker-threads', '1',
+  '--disable-dht-persistence', '--ipv4-only', '--peer-limit', String(peerLimit), '--worker-threads', '1',
   '--max-blocking-threads', String(blockingSlots), '--concurrent-init-limit', '1', '--disable-upload',
-  '--ratelimit-download', String((diskCache ? 6 : 4) * 1024 ** 2), '--ratelimit-upload', '65536', '--blocklist-url', 'file:///app/torrent-engine/blocked-peers.txt',
+  '--ratelimit-download', String(downloadMiBps * 1024 ** 2), '--ratelimit-upload', '65536', '--blocklist-url', 'file:///app/torrent-engine/blocked-peers.txt',
   'server', 'start', '--disable-persistence', '/torrent-cache',
 ], { env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/tmp', RQBIT_HTTP_BASIC_AUTH_USERPASS: `bridge:${password}` }, stdio: ['ignore', 'ignore', 'ignore'] });
 const adapter = createTorrentAdapter({ backend: 'http://127.0.0.1:3030', authorization: 'Basic ' + Buffer.from(`bridge:${password}`).toString('base64'),

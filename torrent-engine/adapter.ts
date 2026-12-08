@@ -15,6 +15,11 @@ const MAX_BYTES = 64 * 1024 * 1024;
 const STREAM_TIMEOUT_MS = 18000;
 export const MAX_PARALLEL_RANGES = 8;
 
+/** Coarse size class for a rejected file: enough to size the limit, never the exact size. */
+export function mediaTooLargeCode(bytes: number) {
+  const gib = 1024 ** 3;
+  return bytes <= 3 * gib ? 'media_too_large_le3g' : bytes <= 6 * gib ? 'media_too_large_le6g' : bytes <= 12 * gib ? 'media_too_large_le12g' : 'media_too_large_gt12g';
+}
 export class EngineError extends Error {
   readonly code: string;
   readonly status: number;
@@ -195,7 +200,7 @@ export function createTorrentAdapter(options: Options) {
           });
           const file = files[source.fileIdx];
           if (!file || file.name.split('/').pop()!.normalize('NFC') !== extra.filename!.normalize('NFC') || (extra.videoSize !== undefined && Number(extra.videoSize) !== file.length)) throw new EngineError('source_identity_mismatch', 409);
-          if (file.length > (options.maxMediaBytes ?? 504 * 1024 ** 2)) throw new EngineError('media_piece_cache_budget', 413);
+          if (file.length > (options.maxMediaBytes ?? 504 * 1024 ** 2)) throw new EngineError(mediaTooLargeCode(file.length), 413);
           await json(`/torrents/${source.infoHash}/start`, { method: 'POST' });
           await waitForState(source.infoHash, 'live', until);
           if (verify) await verifyFingerprint(source, file, extra, until);
@@ -204,7 +209,7 @@ export function createTorrentAdapter(options: Options) {
         } catch (error) {
           await discard(source.infoHash, addSettled).catch(() => { faulted = true; });
           lastError = error;
-          const retryable = error instanceof EngineError && ['source_identity_mismatch', 'source_fingerprint_mismatch', 'torrent_backend_unavailable', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'media_piece_cache_budget', 'torrent_metadata_budget'].includes(error.code) || error instanceof Error && ['TimeoutError', 'TypeError'].includes(error.name);
+          const retryable = error instanceof EngineError && ['source_identity_mismatch', 'source_fingerprint_mismatch', 'torrent_backend_unavailable', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget'].includes(error.code) || error instanceof Error && ['TimeoutError', 'TypeError'].includes(error.name);
           if (!verify || faulted || !retryable || Date.now() >= until) throw error;
         }
       }

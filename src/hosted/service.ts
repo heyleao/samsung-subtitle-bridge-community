@@ -17,7 +17,7 @@ export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
   return createHash('sha256').update(JSON.stringify(['verified-original-caption-v1', extra.filename.normalize('NFC'), extra.videoSize, extra.videoHash!.toLowerCase()])).digest('hex');
 }
 export type MediaRequest = { type: string; id: string; extra: SubtitleExtra };
-type Operations = { resolve: (request: MediaRequest) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void> };
+type Operations = { resolve: (request: MediaRequest) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void>; downloadedBytes?: () => Promise<number | null> };
 export function requestKey(request: MediaRequest): string {
   const { type, id, extra } = request;
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new SafeError('unsupported_media_id');
@@ -39,7 +39,7 @@ export class HostedService {
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
     if (config.engineMode !== 'torrent' || new URL(config.engineUrl).origin !== 'http://127.0.0.1:11470') throw new SafeError('independent_loopback_engine_required');
     this.engine = new Engine(config.engineUrl, fetch, 'torrent');
-    this.operations = operations || { resolve: r => this.engine.resolve(r.extra, r), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release() };
+    this.operations = operations || { resolve: r => this.engine.resolve(r.extra, r), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release(), downloadedBytes: () => this.engine.downloadedBytes() };
     this.timer = setInterval(() => { void this.housekeep(); }, 60000); this.timer.unref();
   }
   async housekeep() {
@@ -147,7 +147,10 @@ export class HostedService {
         const file = await this.operations.resolve(request);
         if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
         this.lastJob = { status: 'extracting', language: track.lang, completed: 0 }; phase = 'extract';
+        const downloadedBefore = await this.operations.downloadedBytes?.() ?? null, extracting = performance.now();
         const result = await this.operations.extract(file, { ...this.config, subtitleReaders: 8 }, track, (completed, total) => { this.lastJob = { status: 'extracting', language: track.lang, completed, total }; }, text => this.state.put(key, text, 'preview'));
+        // Read the torrent counter before release() retires the torrent and resets it.
+        const downloadedAfter = await this.operations.downloadedBytes?.() ?? null;
         const text = hostedSrt(result.text);
         await this.state.put(key, text);
         if (await this.state.read(key) !== text) throw new SafeError('cache_verification_failed');
@@ -155,6 +158,10 @@ export class HostedService {
         if (!this.queue.status.queued) await this.operations.release?.().catch(() => { this.metrics.cleanupErrors++; });
         this.lastJob = { status: 'ready', language: track.lang, completed: result.cues, source: result.source || 'mkv', sidecarFallback: result.sidecarFallback };
         this.state.record(user.id, 'extract', performance.now() - started);
+        try {
+          this.state.recordExtraction({ fileBytes: file.size, rangeBytes: result.reads.bytes, requests: result.reads.requests, cues: result.cues, elapsedMs: performance.now() - extracting, source: result.source || 'mkv',
+            downloadedBytes: downloadedBefore !== null && downloadedAfter !== null && downloadedAfter >= downloadedBefore ? downloadedAfter - downloadedBefore : null });
+        } catch { this.metrics.cleanupErrors++; }
         return text;
       } catch (error) {
         this.fail(user, 'extract_error', started, phase, error);
