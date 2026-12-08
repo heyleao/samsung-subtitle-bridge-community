@@ -127,3 +127,14 @@ test('language helpers stay conservative', () => {
   const portuguese = Array.from({ length: 50 }, () => 'Você não está aqui para isso, mas eu estou muito feliz com uma coisa então também.').join('\n');
   assert.equal(textLanguage(portuguese), 'por');
 });
+
+test('the main language always leads the list: Brazilian first, complete before partial, then other chosen languages', async () => {
+  const tracks: DiscoveredTrack[] = [track(2, 'eng', 'English'), track(3, 'por', 'Portugues', 'pt'), { ...track(5, 'por', 'Portugues (Brasil)', 'pt-BR'), hint: { partial: true } },
+    track(6, 'spa', 'Spanish'), track(4, 'por', 'Portugues (Brasil)', 'pt-BR')];
+  await withService({ resolve: async () => file(), discover: async () => tracks, extract: async () => done() }, ['por', 'spa'], async (service, _state, user) => {
+    const { subtitles } = await service.subtitles(user.installation, request, user.token);
+    assert.deepEqual(subtitles.map(s => s.label.replace('Hospedado: ', '').replace(' - Completa', '')), [
+      'Portugues (Brasil)', 'Portugues', 'Portugues (Brasil) (parcial)', 'Spanish', 'English']);
+    assert.deepEqual(subtitles.map(s => s.url.match(/([a-f0-9]{64})\.srt$/)![1]).length, 5);
+  });
+});

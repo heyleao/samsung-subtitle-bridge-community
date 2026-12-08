@@ -56,6 +56,16 @@ export function requestKey(request: MediaRequest): string {
 /** A 1.5 GiB segment each: enough for 8 GiB files with headroom for re-downloaded edge pieces. */
 const MAX_SEGMENTS = 8;
 
+/**
+ * List order: the installation's main (first) language always comes first, Brazilian before
+ * other Portuguese, complete before forced/signs tracks; then its other languages, then the rest.
+ * Array.prototype.sort is stable, so ties keep the file's track order.
+ */
+function rank(languages: string[], shown: { lang: string; label: string; partial: boolean }) {
+  const position = languages.indexOf(shown.lang);
+  if (position < 0) return 1000;
+  return position * 10 + (shown.partial ? 5 : 0) + (shown.lang === 'por' && !/brasil/i.test(shown.label) ? 1 : 0);
+}
 /** Language and label shown in Stremio: the tagged language, or a hint for untagged (und) tracks. */
 function display(catalog: Catalog, track: SubtitleTrack) {
   const hint = catalog.hints?.[track.number];
@@ -192,7 +202,7 @@ export class HostedService {
     }
     const preferred = new Set(user.languages);
     const shown = catalog.tracks.map(track => ({ track, ...display(catalog!, track) }));
-    const tracks = preferred.has('all') ? shown : [...shown].sort((a, b) => Number(preferred.has(b.lang) && !b.partial) - Number(preferred.has(a.lang) && !a.partial));
+    const tracks = preferred.has('all') ? shown : [...shown].sort((a, b) => rank(user.languages, a) - rank(user.languages, b));
     const subtitles = tracks.map(({ track, lang, label }) => {
       const caption = trackTicket(catalog!.file, track, this.config).key;
       this.state.grant(user.id, caption);
