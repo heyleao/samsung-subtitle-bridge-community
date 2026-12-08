@@ -41,6 +41,10 @@ test('catalog failures are attributed to the phase and code that raised them', a
     assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'ssb-notice-slow_swarm');
     assert.deepEqual(errors(state), [{ metric: 'catalog_error', phase: 'discover', code: 'timeout', count: 1 }]);
   });
+  // Seen on the beta: a torrent whose metadata never arrives fails the add as a backend error.
+  await withService({ resolve: async () => { throw new SafeError('torrent_backend_unavailable'); }, discover: unused, extract: unused }, async (service, _state, user) => {
+    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'ssb-notice-slow_swarm');
+  });
 });
 
 test('rate limits, invalid requests and queue rejections are no longer invisible', async () => {

@@ -26,7 +26,7 @@ function noticeCode(error: unknown): string | undefined {
   if (!(error instanceof SafeError) && !(error instanceof Error && error.name === 'TimeoutError')) return;
   const code = error instanceof SafeError ? error.code : 'timeout';
   if (code.startsWith('media_too_large') || code === 'media_piece_cache_budget') return 'media_too_large';
-  if (['range_upstream_unavailable', 'truncated_partial_response', 'source_swarm_unavailable', 'timeout', 'extraction_timeout', 'torrent_initialization_timeout', 'source_verification_timeout'].includes(code)) return 'slow_swarm';
+  if (['range_upstream_unavailable', 'truncated_partial_response', 'source_swarm_unavailable', 'timeout', 'extraction_timeout', 'torrent_initialization_timeout', 'source_verification_timeout', 'torrent_backend_unavailable', 'torrent_initialization_failed'].includes(code)) return 'slow_swarm';
   return code in NOTICES ? code : undefined;
 }
 function deadSwarm(error: unknown) {
