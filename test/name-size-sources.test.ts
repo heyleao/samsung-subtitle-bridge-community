@@ -68,3 +68,16 @@ test('several sources without printed sizes are still refused before anything is
   assert.deepEqual(engine.added, []);
   await service.close();
 });
+
+test('a preferred source is tried first and excluded sources are never added', async () => {
+  const hint = adapter.displayedSize('💾 1.36 GB').bytes;
+  const engine = backend({ [hash('a')]: Math.round(hint), [hash('b')]: Math.round(hint) });
+  const service = adapter.createTorrentAdapter({ backend: 'http://127.0.0.1:3030', authorization: 'Basic x', fetcher: engine.fetcher, maxMediaBytes: 8 * 1024 ** 3,
+    provider: async () => [{ infoHash: hash('a'), fileIdx: 0, sizeHint: hint }, { infoHash: hash('b'), fileIdx: 0, sizeHint: hint }] });
+  assert.deepEqual(Object.keys(await service.resolve('series', 'tt0388629:21:95', { filename: name }, { prefer: hash('b') })), [hash('b')]);
+  assert.deepEqual(Object.keys(await service.resolve('series', 'tt0388629:21:95', { filename: name }, { exclude: [hash('b')] })), [hash('a')]);
+  assert.deepEqual(engine.added, [hash('b'), hash('a')]);
+  await assert.rejects(service.resolve('series', 'tt0388629:21:95', { filename: name }, { exclude: [hash('a'), hash('b')] }), /source_swarm_unavailable/);
+  await assert.rejects(service.resolve('series', 'tt0388629:21:95', { filename: name }, { prefer: '../x' }), /invalid_source_hint/);
+  await service.close();
+});

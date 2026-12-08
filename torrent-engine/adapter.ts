@@ -170,11 +170,14 @@ export function createTorrentAdapter(options: Options) {
     try { await discard(old.hash); }
     catch (error) { faulted = true; throw error; }
   }
-  async function resolve(type: string, id: string, extra: Extra) {
+  /** prefer: the source a catalog already chose; exclude: sources whose swarm delivered nothing. */
+  async function resolve(type: string, id: string, extra: Extra, hint: { prefer?: string; exclude?: string[] } = {}) {
     validateExtra(extra);
+    const exclude = Array.isArray(hint.exclude) ? hint.exclude : [];
+    if (hint.prefer !== undefined && !/^[a-f\d]{40}$/.test(hint.prefer) || exclude.length > 4 || exclude.some(h => typeof h !== 'string' || !/^[a-f\d]{40}$/.test(h))) throw new EngineError('invalid_source_hint');
     if (closed) throw new EngineError('engine_stopping', 503);
     if (faulted) throw new EngineError('engine_recovery_required', 503);
-    const key = JSON.stringify([type, id, extra.filename!.normalize('NFC'), extra.videoSize, extra.videoHash]);
+    const key = JSON.stringify([type, id, extra.filename!.normalize('NFC'), extra.videoSize, extra.videoHash, hint.prefer ?? null, [...exclude].sort()]);
     if (resolving) {
       if (resolvingKey === key) return resolving;
       throw new EngineError('resolution_busy', 429);
@@ -183,7 +186,9 @@ export function createTorrentAdapter(options: Options) {
       // A live, verified source is pinned until retirement. Discovery and extraction
       // of that exact request must not wait on the provider a second time.
       if (entry?.requestKey === key) { entry.touched = Date.now(); return inventory(); }
-      const sources = await provider(type, id, extra, fetcher);
+      const found = await provider(type, id, extra, fetcher);
+      const sources = found.filter(s => !exclude.includes(s.infoHash)).sort((a, b) => Number(b.infoHash === hint.prefer) - Number(a.infoHash === hint.prefer));
+      if (found.length && !sources.length) throw new EngineError('source_swarm_unavailable', 503);
       // Several sources: check the OpenSubtitles hash when the client sent one, otherwise
       // the provider's printed size (all equal, see torrentioSources) against the real length.
       const verify = sources.length > 1 && hashVerifiable(extra);
@@ -285,7 +290,7 @@ export function createTorrentAdapter(options: Options) {
       }
       if (request.method === 'POST' && request.url === '/resolve') {
         const value = await body(request);
-        return reply(200, await resolve(value.type, value.id, value.extra));
+        return reply(200, await resolve(value.type, value.id, value.extra, { prefer: value.prefer, exclude: value.exclude }));
       }
       if (request.method === 'POST' && request.url === '/retire') {
         if (active || resolving) throw new EngineError('torrent_busy', 429);
