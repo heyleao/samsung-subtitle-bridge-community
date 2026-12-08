@@ -36,8 +36,12 @@ export class FairQueue {
   }
   private async next() {
     if (this.active || !this.pending.length) return;
-    const other = this.pending.findIndex(j => j.owner !== this.lastOwner);
-    const job = this.pending.splice(other < 0 ? 0 : other, 1)[0]!;
+    // Catalogs are short (index only) and block the Stremio list; run them before queued
+    // extractions. The active job is never preempted: one torrent is mutable state.
+    const catalogs = this.pending.filter(j => j.key.startsWith('catalog:'));
+    const pool = catalogs.length ? catalogs : this.pending;
+    const chosen = pool.find(j => j.owner !== this.lastOwner) ?? pool[0]!;
+    const job = this.pending.splice(this.pending.indexOf(chosen), 1)[0]!;
     this.active = job; this.lastOwner = job.owner;
     try {
       if (this.now() - job.created >= this.limits.maxWaitMs) throw new SafeError('queue_wait_expired');

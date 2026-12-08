@@ -11,7 +11,12 @@ import { verifiedClusterHeaders } from './cluster-headers.js';
 import type { Config, MediaFile, SubtitleTrack } from './types.js';
 import { SafeError } from './types.js';
 
-type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; cues: number; checkpointKey?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean };
+/** Indexed caption blocks per track; long series episodes with signs/karaoke exceed 3000. */
+export const MAX_INDEXED_CUES = 6000;
+/** Times one caption group may time out and go back to the queue before the extraction fails. */
+export const MAX_GROUP_REQUEUES = 4;
+
+type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; requeued?: number; cues: number; checkpointKey?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean };
 
 export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath: string): Promise<string> {
   if (!['ass', 'ssa', 'srt', 'vtt'].includes(format) || data.length > 4 * 1024 * 1024) throw new SafeError('invalid_subtitle_input');
@@ -27,9 +32,32 @@ export async function convertToSrt(data: Uint8Array, format: string, ffmpegPath:
   });
 }
 
+/**
+ * A slow swarm makes parallel ranges compete for the same little bandwidth until each one
+ * times out. A timed-out group goes back to the end of the queue and the number of
+ * concurrent readers halves (never below 2); a group failing more than
+ * MAX_GROUP_REQUEUES times, or any other error, still aborts the extraction.
+ */
+export function slowSwarmPolicy(readers: number, jobs: number[][], signal: AbortSignal) {
+  const attempts = new Map<number[], number>();
+  const policy = {
+    allowed: readers, requeued: 0,
+    requeue(group: number[], error: unknown): boolean {
+      if (signal.aborted || !(error instanceof SafeError) || !['range_upstream_unavailable', 'truncated_partial_response'].includes(error.code)) return false;
+      const failures = (attempts.get(group) || 0) + 1;
+      if (failures > MAX_GROUP_REQUEUES) return false;
+      attempts.set(group, failures); jobs.push(group);
+      policy.allowed = Math.max(Math.min(2, readers), Math.floor(policy.allowed / 2));
+      policy.requeued++;
+      return true;
+    },
+  };
+  return policy;
+}
+
 async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   const url = mediaUrl(config.engineUrl, file);
-  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? { attempts: 3, timeoutMs: 45000 } : {});
+  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? { attempts: 3, timeoutMs: 20000 } : {});
   const reader = new RangeReader(url, { allowFullDownload: false, fetch: range.fetch, readAheadSize: 4096 });
   await reader.init();
   if (reader.size !== file.size) throw new SafeError('media_size_changed');
@@ -45,7 +73,7 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   for (const track of tracks) {
     if (!Number.isSafeInteger(track.trackNumber) || track.trackNumber < 1 || (track.language?.length || 0) > 80) continue;
     const entries = allCues.filter(c => c.track === track.trackNumber);
-    if (!entries.length || entries.length > 3000 || entries.some(c => c.relativePosition === undefined)) continue;
+    if (!entries.length || entries.length > MAX_INDEXED_CUES || entries.some(c => c.relativePosition === undefined)) continue;
     const language = subtitleLanguage(track.language);
     const brazil = language.code === 'por' && /brazil|brasil|pt.?br/i.test(track.trackName || '');
     descriptors.push({ number: track.trackNumber, codec: track.codecId, language: track.language || 'und', lang: language.code,
@@ -79,7 +107,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   const entries = allCues.filter(c => c.track === track.trackNumber);
   if (entries.some((entry, index) => index > 0 && entry.time < entries[index - 1]!.time)) throw new SafeError('subtitle_index_order');
   if (!entries.length || entries.some(c => c.relativePosition === undefined)) throw new SafeError('direct_subtitle_index_required');
-  if (entries.length > 3000) throw new SafeError('subtitle_index_budget');
+  if (entries.length > MAX_INDEXED_CUES) throw new SafeError('subtitle_index_budget');
   let sidecarFallback = false;
   // Only one unambiguous embedded track may use the corresponding full sidecar.
   // Other languages and forced/sign-only variants retain their original MKV path.
@@ -132,13 +160,18 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   ])).digest('hex');
   const headerReader = reader.fork(0);
   progress?.(completed, entries.length);
+  const maxReaders = 12;
+  const readers = config.subtitleReaders ?? maxReaders;
+  if (!Number.isInteger(readers) || readers < 1 || readers > maxReaders) throw new SafeError('invalid_reader_limit');
+  const slow = slowSwarmPolicy(readers, jobs, signal);
   async function worker(index: number) {
     try {
     // RangeReader has one mutable read-ahead window; large files need one per worker.
     const workerReader = index === 0 || reader.size <= 256 * 1024 ? reader : reader.fork(4096);
-    while (next < jobs.length) {
+    while (next < jobs.length && index < slow.allowed) {
       signal.throwIfAborted();
       const group = jobs[next++]!;
+      try {
       const ordinal = group[0]!;
       const entry = entries[ordinal]!;
       let header = clusterHeaders.get(entry.clusterPosition);
@@ -169,6 +202,12 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
         progress?.(++completed, entries.length);
         if (completed % 16 === 0) await checkpoint.save();
       }
+      } catch (error) {
+        // A failed header read must not stay cached for the other groups of that cluster.
+        const position = entries[group[0]!]!.clusterPosition;
+        if (verifiedClusterHeaders.get(headerIdentity, position) === undefined) clusterHeaders.delete(position);
+        if (!slow.requeue(group, error)) throw error;
+      }
     }
     } catch (error) {
       firstError ??= error;
@@ -176,10 +215,8 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
       throw error;
     }
   }
-  const maxReaders = config.engineMode === 'torrent' ? 8 : 12;
-  const readers = config.subtitleReaders ?? maxReaders;
-  if (!Number.isInteger(readers) || readers < 1 || readers > maxReaders) throw new SafeError('invalid_reader_limit');
-  await Promise.allSettled(Array.from({ length: Math.min(readers, jobs.length) }, (_, index) => worker(index)));
+  // Groups requeued after the other readers drained the queue get another (smaller) round.
+  while (!firstError && next < jobs.length) await Promise.allSettled(Array.from({ length: Math.min(slow.allowed, jobs.length - next) }, (_, index) => worker(index)));
   await previewWriting;
   if (checkpoint.completed) await checkpoint.save();
   if (firstError) throw firstError;
@@ -187,7 +224,7 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   blocks.sort((a, b) => a.timestampMs - b.timestampMs);
   const data = assembleSubtitle(track, blocks);
   const text = await convertToSrt(data, getSubtitleFormat(track.codecId), config.ffmpegPath);
-  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, checkpointKey: checkpoint.key, cues: (text.match(/ --> /g) || []).length, source: 'mkv', sidecarFallback };
+  return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, requeued: slow.requeued, checkpointKey: checkpoint.key, cues: (text.match(/ --> /g) || []).length, source: 'mkv', sidecarFallback };
   } catch (error) {
     cancellation.abort(error);
     if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new SafeError('extraction_timeout');

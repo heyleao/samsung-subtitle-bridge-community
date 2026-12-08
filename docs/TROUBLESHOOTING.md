@@ -37,7 +37,7 @@ The source must be an unambiguous supported MKV with indexed text tracks. Filena
 | Error | Meaning / next step |
 | --- | --- |
 | `exact_mkv_filename_required` | The player did not provide the required exact MKV filename. Reinstalling cannot supply missing source identity. |
-| `ambiguous_source` / `source_fingerprint_mismatch` | The engine cannot safely select the exact source. Use an unambiguous matching source; it will not guess another episode/remux. |
+| `ambiguous_source` / `source_fingerprint_mismatch` | The engine cannot safely select the exact source. Without the client's video hash (Samsung TVs send only the filename), several torrents sharing the exact filename are accepted only when the provider prints the same size for all of them and the real file matches it; different encodes with the same name are refused. Use an unambiguous matching source; it will not guess another episode/remux. |
 | `direct_subtitle_index_required` | This file lacks a usable direct subtitle index. Another file may be compatible. |
 | `reopen_episode_required` | Reopen the video to renew an older catalog's source context. Complete cached captions remain usable. |
 | `queue_full` / `user_queue_full` / `rate_limited` | Retry after the indicated delay. Do not bypass limits or start many parallel selections. |

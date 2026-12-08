@@ -66,6 +66,16 @@ export class Engine {
     if (!response.ok) { await response.body?.cancel(); throw new SafeError('sidecar_inventory_unavailable'); }
     return sameTorrentTextFiles(JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8')), media);
   }
+  /** Torrent-wide verified download counter of the dedicated engine; null when unavailable. */
+  async downloadedBytes(): Promise<number | null> {
+    if (this.mode !== 'torrent') return null;
+    try {
+      const response = await this.fetcher(new URL('/metrics', this.url), { redirect: 'error', signal: AbortSignal.timeout(3000) });
+      if (!response.ok) { await response.body?.cancel(); return null; }
+      const value = Number(JSON.parse(Buffer.from(await boundedBody(response, 64 * 1024)).toString('utf8'))?.verifiedTorrentBytes);
+      return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    } catch { return null; }
+  }
   async release(): Promise<void> {
     if (this.mode !== 'torrent') return;
     const response = await this.fetcher(new URL('/retire', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000) });
@@ -89,7 +99,7 @@ export class Engine {
       if (!context) throw new SafeError('media_context_required');
       const response = await this.fetcher(new URL('/resolve', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(100000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...context, extra }) });
       if (!response.ok) {
-        const known = new Set(['source_provider_unavailable', 'exact_source_not_found', 'ambiguous_source', 'source_identity_mismatch', 'source_fingerprint_mismatch', 'source_verification_timeout', 'media_piece_cache_budget', 'torrent_metadata_budget', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'torrent_backend_unavailable', 'engine_recovery_required', 'resolution_busy']);
+        const known = new Set(['source_provider_unavailable', 'exact_source_not_found', 'ambiguous_source', 'source_identity_mismatch', 'source_fingerprint_mismatch', 'source_verification_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'torrent_backend_unavailable', 'engine_recovery_required', 'resolution_busy']);
         let code = 'torrent_source_unavailable';
         try {
           const body = JSON.parse(Buffer.from(await boundedBody(response, 1024)).toString('utf8'));
@@ -160,19 +170,31 @@ export function createRangeFetch(expectedUrl: string, signal: AbortSignal, fetch
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || size < 1 || size > 8 * 1024 * 1024) throw new SafeError('extraction_budget');
     for (let attempt = 0; attempt < attempts; attempt++) {
     signal.throwIfAborted();
-    if (stats.bytes + size > 64 * 1024 * 1024 || ++stats.requests > 2000) throw new SafeError('extraction_budget');
+    if (stats.bytes + size > 128 * 1024 * 1024 || ++stats.requests > 8000) throw new SafeError('extraction_budget');
     stats.bytes += size;
     try {
-    const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
-    if (response.status >= 500 && attempt + 1 < attempts) { await response.body?.cancel(); await delay(500 * (attempt + 1), undefined, { signal }); continue; }
-    const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
-    if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) > end || Number(range[2]) < start) { await response.body?.cancel(); throw new SafeError('invalid_partial_response'); }
-    if (expectedSize !== undefined && Number(range[3]) !== expectedSize) { await response.body?.cancel(); throw new SafeError('media_size_changed'); }
-    const bytes = await boundedBody(response, size);
-    if (bytes.length !== Number(range[2]) - start + 1) throw new SafeError('truncated_partial_response');
-    return new Response(bytes as BodyInit, { status: 206, headers: response.headers });
+      const response = await fetcher(expectedUrl, { ...init, credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
+      if (response.status === 507) { await response.body?.cancel(); throw new SafeError('segment_budget'); }
+      if (response.status === 503 || response.status === 504 || response.status === 429) {
+        await response.body?.cancel();
+        throw new SafeError(response.status === 429 ? 'extraction_budget' : 'range_upstream_unavailable');
+      }
+      const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+      if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) > end || Number(range[2]) < start) { await response.body?.cancel(); throw new SafeError('invalid_partial_response'); }
+      if (expectedSize !== undefined && Number(range[3]) !== expectedSize) { await response.body?.cancel(); throw new SafeError('media_size_changed'); }
+      const bytes = await boundedBody(response, size);
+      if (bytes.length !== Number(range[2]) - start + 1) throw new SafeError('truncated_partial_response');
+      return new Response(bytes as BodyInit, { status: 206, headers: response.headers });
     } catch (error) {
-      if (signal.aborted || attempt + 1 >= attempts || !(error instanceof Error) || !['TypeError', 'TimeoutError', 'AbortError'].includes(error.name)) throw error;
+      signal.throwIfAborted();
+      const retryable = error instanceof SafeError
+        ? error.code === 'range_upstream_unavailable' || error.code === 'truncated_partial_response'
+        : error instanceof Error && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name);
+      if (!retryable) throw error;
+      if (attempt + 1 >= attempts) {
+        if (attempts === 1) throw error;
+        throw new SafeError('range_upstream_unavailable');
+      }
       await delay(500 * (attempt + 1), undefined, { signal });
     }
     }

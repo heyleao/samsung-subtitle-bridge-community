@@ -58,7 +58,7 @@ The full upstream workspace lockfile also includes desktop dependencies that are
 
 Complete captions have 48-hour sliding retention and a 256 MiB combined cache budget. Temporary pieces use a separately marked, owned directory guarded at 2 GiB; do not mount a library or backup directory there. The addon keeps no extra permanent original text-sidecar copy. Active entries are protected during cleanup.
 
-Application telemetry retains daily aggregates for 14 days. Internal, external and unclassified installations are distinct; only completed full-caption delivery identifies an active installation. It is not a person count or TV-rendering proof. The aggregate report contains no raw client IP, key, filename, subtitle text or private URL. Proxy/provider logging requires separate operator review.
+Application telemetry retains daily aggregates for 14 days. Internal, external and unclassified installations are distinct; only completed full-caption delivery identifies an active installation. It is not a person count or TV-rendering proof. Failure counts keep only a phase and a fixed error code, never an error message. Extraction samples keep only a 256 MiB size class and transfer counts, never the installation, filename or exact size. The aggregate report contains no raw client IP, key, filename, subtitle text or private URL. Proxy/provider logging requires separate operator review.
 
 The protected operator method `HostedState.revoke(token)` persists revocation and removes that installation's grants, quota and telemetry while retaining shared cache. There is no public cross-installation management endpoint. Provide an appropriate private administrative workflow before shared hosting.
 
