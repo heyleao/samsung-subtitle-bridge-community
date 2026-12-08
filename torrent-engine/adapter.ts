@@ -4,7 +4,7 @@ import { openSubtitlesHash } from '../dist/src/engine.js';
 import { sameTorrentTextFiles } from '../dist/src/sidecars.js';
 
 type Extra = { filename?: string; videoSize?: string; videoHash?: string };
-type Source = { infoHash: string; fileIdx: number };
+type Source = { infoHash: string; fileIdx: number; sizeHint?: number };
 type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
 type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; fetcher?: typeof fetch; port?: number;
@@ -21,6 +21,19 @@ export function mediaTooLargeCode(bytes: number) {
   const gib = 1024 ** 3;
   return bytes <= 3 * gib ? 'media_too_large_le3g' : bytes <= 6 * gib ? 'media_too_large_le6g' : bytes <= 12 * gib ? 'media_too_large_le12g' : 'media_too_large_gt12g';
 }
+const UNITS: Record<string, number> = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
+/** The provider prints each file's size (e.g. "💾 1.36 GB") in the stream title. */
+export function displayedSize(title: unknown): { text: string; bytes: number } | undefined {
+  const match = typeof title === 'string' ? title.match(/💾\s*(\d{1,6}(?:\.\d{1,3})?)\s*(B|KB|MB|GB|TB)\b/) : null;
+  if (!match) return;
+  const bytes = Number(match[1]) * UNITS[match[2]!]!;
+  return Number.isFinite(bytes) && bytes > 0 ? { text: `${match[1]} ${match[2]}`, bytes } : undefined;
+}
+/** Printed sizes are rounded and may use 1000 or 1024 units: accept 3% either way. */
+export function matchesSizeHint(length: number, hint: number) {
+  return [hint, hint * 1000 ** 3 / 1024 ** 3, hint * 1024 ** 3 / 1000 ** 3].some(value => Math.abs(length - value) <= value * 0.03);
+}
+
 export class EngineError extends Error {
   readonly code: string;
   readonly status: number;
@@ -51,6 +64,8 @@ export function validateExtra(extra: Extra): void {
   if (extra.videoHash !== undefined && !/^[a-f\d]{16}$/i.test(extra.videoHash)) throw new EngineError('invalid_video_hash');
 }
 
+function hashVerifiable(extra: Extra) { return !!extra.videoHash && !!extra.videoSize && Number(extra.videoSize) >= 131072; }
+
 export async function torrentioSources(type: string, id: string, extra: Extra, fetcher: typeof fetch = fetch): Promise<Source[]> {
   validateExtra(extra);
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new EngineError('unsupported_media_id');
@@ -59,17 +74,25 @@ export async function torrentioSources(type: string, id: string, extra: Extra, f
   if (!response.ok) throw new EngineError('source_provider_unavailable', 503);
   const data = JSON.parse((await bounded(response, 2 * 1024 * 1024)).toString('utf8'));
   if (!Array.isArray(data.streams) || data.streams.length > 500) throw new EngineError('invalid_source_inventory', 502);
-  const matches = new Map<string, Source>();
+  const matches = new Map<string, Source>(), sizes = new Map<string, string | undefined>();
   for (const stream of data.streams) {
     const hints = stream?.behaviorHints;
     if (!hints || typeof hints.filename !== 'string' || hints.filename.normalize('NFC') !== extra.filename!.normalize('NFC')) continue;
     if (extra.videoSize !== undefined && hints.videoSize !== undefined && Number(hints.videoSize) !== Number(extra.videoSize)) continue;
     if (!/^[a-f\d]{40}$/i.test(stream.infoHash || '') || !Number.isSafeInteger(stream.fileIdx) || stream.fileIdx < 0 || stream.fileIdx > 4095) continue;
-    const source = { infoHash: stream.infoHash.toLowerCase(), fileIdx: stream.fileIdx };
-    matches.set(`${source.infoHash}:${source.fileIdx}`, source);
+    const size = displayedSize(stream.title);
+    const source = { infoHash: stream.infoHash.toLowerCase(), fileIdx: stream.fileIdx, ...(size ? { sizeHint: size.bytes } : {}) };
+    if (!matches.has(`${source.infoHash}:${source.fileIdx}`)) { matches.set(`${source.infoHash}:${source.fileIdx}`, source); sizes.set(`${source.infoHash}:${source.fileIdx}`, size?.text); }
   }
   if (!matches.size) throw new EngineError('exact_source_not_found', 409);
-  if (matches.size > 1 && (matches.size > 4 || !extra.videoHash || !extra.videoSize || Number(extra.videoSize) < 131072)) throw new EngineError('ambiguous_source', 409);
+  if (matches.size > 4) throw new EngineError('ambiguous_source', 409);
+  if (matches.size > 1 && !hashVerifiable(extra)) {
+    // Samsung TVs send only the filename. Reposts and season packs often share it, but so do
+    // different encodes (1080p/720p, BD/WEB). Accept only when every source prints the same size;
+    // resolve() then checks the real file length against it.
+    const printed = new Set(sizes.values());
+    if (printed.size !== 1 || printed.has(undefined)) throw new EngineError('ambiguous_source', 409);
+  }
   return [...matches.values()];
 }
 
@@ -161,15 +184,18 @@ export function createTorrentAdapter(options: Options) {
       // of that exact request must not wait on the provider a second time.
       if (entry?.requestKey === key) { entry.touched = Date.now(); return inventory(); }
       const sources = await provider(type, id, extra, fetcher);
-      const verify = sources.length > 1;
-      if (!sources.length || sources.length > 4 || verify && (!extra.videoHash || !extra.videoSize || Number(extra.videoSize) < 131072)) throw new EngineError('ambiguous_source', 409);
+      // Several sources: check the OpenSubtitles hash when the client sent one, otherwise
+      // the provider's printed size (all equal, see torrentioSources) against the real length.
+      const verify = sources.length > 1 && hashVerifiable(extra);
+      const bySize = sources.length > 1 && !verify;
+      if (!sources.length || sources.length > 4 || bySize && sources.some(s => !s.sizeHint)) throw new EngineError('ambiguous_source', 409);
       const until = Date.now() + 75000;
       let lastError: unknown;
       for (const source of sources) {
         if (!/^[a-f\d]{40}$/.test(source.infoHash) || !Number.isSafeInteger(source.fileIdx) || source.fileIdx < 0 || source.fileIdx > 4095) throw new EngineError('invalid_source');
         if (entry?.hash === source.infoHash && entry.index === source.fileIdx) {
           const file = entry.files[entry.index]!;
-          if (file.name.normalize('NFC') !== extra.filename!.normalize('NFC') || (extra.videoSize !== undefined && Number(extra.videoSize) !== file.length)) throw new EngineError('source_identity_mismatch', 409);
+          if (file.name.normalize('NFC') !== extra.filename!.normalize('NFC') || (extra.videoSize !== undefined && Number(extra.videoSize) !== file.length) || bySize && !matchesSizeHint(file.length, source.sizeHint!)) throw new EngineError('source_identity_mismatch', 409);
           if (verify && entry.verifiedHash !== extra.videoHash!.toLowerCase()) {
             if (entry.bytes + 131072 > MAX_BYTES) throw new EngineError('extraction_budget', 429);
             await verifyFingerprint(source, file, extra, until); entry.bytes += 131072; entry.verifiedHash = extra.videoHash!.toLowerCase();
@@ -201,6 +227,7 @@ export function createTorrentAdapter(options: Options) {
           });
           const file = files[source.fileIdx];
           if (!file || file.name.split('/').pop()!.normalize('NFC') !== extra.filename!.normalize('NFC') || (extra.videoSize !== undefined && Number(extra.videoSize) !== file.length)) throw new EngineError('source_identity_mismatch', 409);
+          if (bySize && !matchesSizeHint(file.length, source.sizeHint!)) throw new EngineError('source_identity_mismatch', 409);
           if (file.length > (options.maxMediaBytes ?? 504 * 1024 ** 2)) throw new EngineError(mediaTooLargeCode(file.length), 413);
           await json(`/torrents/${source.infoHash}/start`, { method: 'POST' });
           await waitForState(source.infoHash, 'live', until);
@@ -211,7 +238,7 @@ export function createTorrentAdapter(options: Options) {
           await discard(source.infoHash, addSettled).catch(() => { faulted = true; });
           lastError = error;
           const retryable = error instanceof EngineError && ['source_identity_mismatch', 'source_fingerprint_mismatch', 'torrent_backend_unavailable', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget'].includes(error.code) || error instanceof Error && ['TimeoutError', 'TypeError'].includes(error.name);
-          if (!verify || faulted || !retryable || Date.now() >= until) throw error;
+          if (sources.length < 2 || faulted || !retryable || Date.now() >= until) throw error;
         }
       }
       throw lastError || new EngineError('exact_source_not_found', 409);

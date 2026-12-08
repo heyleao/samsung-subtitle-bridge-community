@@ -117,6 +117,8 @@ export class HostedService {
           const result = { file, tracks, request };
           this.state.saveCatalog(key, result);
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
+          // Without the client's hash, a source shared by several torrents was matched by exact name and size only.
+          if (!request.extra.videoHash) this.state.record(user.id, 'catalog_without_hash');
           this.lastCatalog = { status: 'ready', ...identity }; return result;
         } catch (error) {
           this.fail(user, 'catalog_error', started, phase, error);

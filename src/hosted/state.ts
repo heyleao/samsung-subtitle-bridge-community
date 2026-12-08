@@ -16,8 +16,8 @@ type Kind = 'complete' | 'preview';
 export type Installation = { id: string; languages: string[] };
 type CacheRow = { key: string; kind: Kind; bytes: number; touched: number };
 export type InstallationRole = 'internal' | 'external';
-export type Metric = 'catalog_hit' | 'catalog_cold' | 'catalog_error' | 'queue_wait' | 'resolve' | 'discover' | 'extract' | 'extract_error' | 'caption_hit' | 'delivery_complete' | 'delivery_preview' | 'delivery_error';
-const METRICS: Metric[] = ['catalog_hit', 'catalog_cold', 'catalog_error', 'queue_wait', 'resolve', 'discover', 'extract', 'extract_error', 'caption_hit', 'delivery_complete', 'delivery_preview', 'delivery_error'];
+export type Metric = 'catalog_hit' | 'catalog_cold' | 'catalog_error' | 'queue_wait' | 'resolve' | 'discover' | 'extract' | 'extract_error' | 'caption_hit' | 'delivery_complete' | 'delivery_preview' | 'delivery_error' | 'catalog_without_hash';
+const METRICS: Metric[] = ['catalog_hit', 'catalog_cold', 'catalog_error', 'queue_wait', 'resolve', 'discover', 'extract', 'extract_error', 'caption_hit', 'delivery_complete', 'delivery_preview', 'delivery_error', 'catalog_without_hash'];
 export type ErrorPhase = 'request' | 'limit' | 'queue' | 'resolve' | 'discover' | 'extract' | 'deliver';
 const PHASES: ErrorPhase[] = ['request', 'limit', 'queue', 'resolve', 'discover', 'extract', 'deliver'];
 /** Reduce any failure to a bounded, non-identifying code: never a message, path, URL or media name. */

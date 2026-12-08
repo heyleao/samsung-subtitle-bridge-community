@@ -37,7 +37,7 @@ A origem precisa ser um MKV compatível e sem ambiguidade, com faixas de texto i
 | Erro | Significado / ação |
 | --- | --- |
 | `exact_mkv_filename_required` | O player não informou o nome exato do MKV. Reinstalar não fornece a identificação que falta. |
-| `ambiguous_source` / `source_fingerprint_mismatch` | Não foi possível confirmar a origem exata. Use uma fonte correspondente sem ambiguidade; o motor não adivinha outro episódio/remux. |
+| `ambiguous_source` / `source_fingerprint_mismatch` | Não foi possível confirmar a origem exata. Sem o hash do vídeo (TVs Samsung mandam só o nome do arquivo), vários torrents com o mesmo nome exato só são aceitos quando o provedor mostra o mesmo tamanho para todos e o arquivo real confere; encodes diferentes com o mesmo nome são recusados. Use uma fonte correspondente sem ambiguidade; o motor não adivinha outro episódio/remux. |
 | `direct_subtitle_index_required` | Esse arquivo não tem índice direto utilizável. Outro arquivo pode ser compatível. |
 | `reopen_episode_required` | Reabra o vídeo para renovar o contexto de um catálogo antigo. As faixas completas em cache continuam utilizáveis. |
 | `queue_full` / `user_queue_full` / `rate_limited` | Aguarde o prazo indicado. Não contorne limites nem faça muitas seleções paralelas. |
