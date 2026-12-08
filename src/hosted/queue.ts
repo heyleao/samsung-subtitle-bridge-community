@@ -12,6 +12,7 @@ export class FairQueue {
   private closed = false;
   readonly metrics = { completed: 0, failed: 0, merged: 0, rejected: 0 };
   constructor(private readonly limits = { total: 8, perUser: 2, maxWaitMs: 120000 }, private readonly now = Date.now) {}
+  has(key: string) { return this.jobs.has(key); }
   get status() { return { active: Number(!!this.active), queued: this.pending.length, ...this.metrics }; }
   submit<T>(user: string, key: string, run: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new SafeError('service_stopping'));

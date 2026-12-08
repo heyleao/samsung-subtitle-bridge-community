@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { HostedService } from './service.js';
+import { HostedService, NOTICES } from './service.js';
 import { SafeError } from '../types.js';
 import { sendSubtitleResponse } from '../subtitle-response.js';
 import { PublicRegistration, registrationPage, registrationScript, registrationPrivacy } from './registration.js';
@@ -71,6 +71,14 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
         const extra: Record<string, string> = {};
         for (const [k, v] of params) { if (k in extra) throw new SafeError('duplicate_extra'); extra[k] = v; }
         return send(200, await service.subtitles(user, { type: subtitles[1]!, id: decodeURIComponent(subtitles[2]!), extra }, match[1]!));
+      }
+      const notice = match[2]!.match(/^notice\/([a-z_]{1,40})\.srt$/);
+      if (notice) {
+        const text = NOTICES[notice[1]!];
+        if (!text || !Object.hasOwn(NOTICES, notice[1]!)) return send(404, { error: 'not_found' });
+        const srt = `1\n00:00:00,500 --> 00:00:12,000\n${text.split(' / ')[0]}\n`;
+        await sendSubtitleResponse(request, response, { wait: async () => srt, maxWaitMs: 5000 });
+        return;
       }
       const caption = match[2]!.match(/^subtitle\/([a-f0-9]{64})\/([a-f0-9]{64})(\.preview)?\.srt$/);
       if (caption) {

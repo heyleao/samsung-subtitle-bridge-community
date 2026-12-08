@@ -94,12 +94,12 @@ export class Engine {
     })().finally(() => { this.loading = undefined; });
     return this.loading;
   }
-  async resolve(extra: SubtitleExtra, context?: { type: string; id: string }): Promise<MediaFile> {
+  async resolve(extra: SubtitleExtra, context?: { type: string; id: string; prefer?: string; exclude?: string[] }): Promise<MediaFile> {
     if (this.mode === 'torrent') {
       if (!context) throw new SafeError('media_context_required');
-      const response = await this.fetcher(new URL('/resolve', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(100000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...context, extra }) });
+      const response = await this.fetcher(new URL('/resolve', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(100000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: context.type, id: context.id, extra, ...(context.prefer ? { prefer: context.prefer } : {}), ...(context.exclude?.length ? { exclude: context.exclude } : {}) }) });
       if (!response.ok) {
-        const known = new Set(['source_provider_unavailable', 'exact_source_not_found', 'ambiguous_source', 'source_identity_mismatch', 'source_fingerprint_mismatch', 'source_verification_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'torrent_backend_unavailable', 'engine_recovery_required', 'resolution_busy']);
+        const known = new Set(['source_provider_unavailable', 'exact_source_not_found', 'ambiguous_source', 'source_identity_mismatch', 'source_fingerprint_mismatch', 'source_verification_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'torrent_backend_unavailable', 'engine_recovery_required', 'resolution_busy', 'source_swarm_unavailable']);
         let code = 'torrent_source_unavailable';
         try {
           const body = JSON.parse(Buffer.from(await boundedBody(response, 1024)).toString('utf8'));

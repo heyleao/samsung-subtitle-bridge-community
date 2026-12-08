@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { RangeReader, parseSegment, parseTracks, parseCues, parseElementHeader, readTargetedBlocks, assembleSubtitle, getSubtitleFormat } from '@covil/mkv-core';
 import { Engine, createRangeFetch, mediaUrl } from './engine.js';
 import { SubtitleCheckpoint } from './checkpoint.js';
-import { subtitleLanguage } from './languages.js';
+import { subtitleLanguage, nameLanguage, partialTrack } from './languages.js';
 import { cleanSrt, playableSrt } from './srt.js';
 import { decodeSidecar, preferredTextFile } from './sidecars.js';
 import { captionReadPlan } from './caption-plan.js';
@@ -15,6 +15,9 @@ import { SafeError } from './types.js';
 export const MAX_INDEXED_CUES = 6000;
 /** Times one caption group may time out and go back to the queue before the extraction fails. */
 export const MAX_GROUP_REQUEUES = 4;
+
+export type TrackHint = { lang?: string; partial?: boolean };
+export type DiscoveredTrack = SubtitleTrack & { hint?: TrackHint };
 
 type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; requeued?: number; cues: number; checkpointKey?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean };
 
@@ -69,7 +72,7 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
     .filter(t => ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codecId));
   if (tracks.length > 32 || new Set(tracks.map(t => t.trackNumber)).size !== tracks.length) throw new SafeError('subtitle_track_budget');
   const allCues = await parseCues(reader, segment.segmentDataOffset, cueEntry.position);
-  const descriptors: SubtitleTrack[] = [];
+  const descriptors: DiscoveredTrack[] = [];
   for (const track of tracks) {
     if (!Number.isSafeInteger(track.trackNumber) || track.trackNumber < 1 || (track.language?.length || 0) > 80) continue;
     const entries = allCues.filter(c => c.track === track.trackNumber);
@@ -79,12 +82,14 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
     descriptors.push({ number: track.trackNumber, codec: track.codecId, language: track.language || 'und', lang: language.code,
       label: `${brazil ? 'Portugues (Brasil)' : language.label} - embarcada #${track.trackNumber}`,
       fingerprint: createHash('sha256').update(track.codecPrivate || new Uint8Array())
-        .update(JSON.stringify([track.codecId, track.language, segment.info.timestampScale, entries])).digest('hex') });
+        .update(JSON.stringify([track.codecId, track.language, segment.info.timestampScale, entries])).digest('hex'),
+      // Display-only hints; the caption identity (ticket) never includes them.
+      hint: { ...(language.code === 'und' && nameLanguage(track.trackName) ? { lang: nameLanguage(track.trackName) } : {}), ...(partialTrack(track.trackName) ? { partial: true } : {}) } });
   }
   return { url, range, reader, segment, tracks, allCues, descriptors };
 }
 
-export async function discoverTracks(file: MediaFile, config: Config): Promise<SubtitleTrack[]> {
+export async function discoverTracks(file: MediaFile, config: Config): Promise<DiscoveredTrack[]> {
   const result = await openIndex(file, config, AbortSignal.timeout(config.engineMode === 'torrent' ? 90000 : 20000));
   return result.descriptors;
 }
@@ -93,11 +98,11 @@ export async function extractPortuguese(file: MediaFile, config: Config, progres
   return extractTrack(file, config, undefined, progress);
 }
 
-export async function extractTrack(file: MediaFile, config: Config, expected?: SubtitleTrack, progress?: (completed: number, total: number) => void, preview?: (text: string) => Promise<void>): Promise<ExtractionResult> {
+export async function extractTrack(file: MediaFile, config: Config, expected?: SubtitleTrack, progress?: (completed: number, total: number) => void, preview?: (text: string) => Promise<void>, stop?: AbortSignal): Promise<ExtractionResult> {
   const started = performance.now();
   const url = mediaUrl(config.engineUrl, file);
   const cancellation = new AbortController();
-  const signal = AbortSignal.any([AbortSignal.timeout(300000), cancellation.signal]);
+  const signal = AbortSignal.any([AbortSignal.timeout(300000), cancellation.signal, ...(stop ? [stop] : [])]);
   try {
   const { range, reader, segment, tracks: allTracks, allCues, descriptors } = await openIndex(file, config, signal);
   const tracks = expected ? allTracks : allTracks.filter(t => subtitleLanguage(t.language).code === 'por');
@@ -227,6 +232,8 @@ export async function extractTrack(file: MediaFile, config: Config, expected?: S
   return { text, track: { number: track.trackNumber, language: track.language || 'und' }, reads: range.stats, elapsedMs: Math.round(performance.now() - started), resumedEntries, requeued: slow.requeued, checkpointKey: checkpoint.key, cues: (text.match(/ --> /g) || []).length, source: 'mkv', sidecarFallback };
   } catch (error) {
     cancellation.abort(error);
+    // A caller-requested stop keeps the checkpoint like a timeout, but is not a failure of the swarm.
+    if (stop?.aborted) throw new SafeError('extraction_cancelled');
     if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new SafeError('extraction_timeout');
     throw error;
   }

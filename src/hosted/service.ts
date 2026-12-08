@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Engine } from '../engine.js';
-import { discoverTracks, extractTrack } from '../extractor.js';
+import { discoverTracks, extractTrack, type TrackHint } from '../extractor.js';
+import { subtitleLanguage, textLanguage } from '../languages.js';
 import { trackTicket } from '../identity.js';
 import { discardCompletedCheckpoint } from '../checkpoint.js';
 import { FairQueue } from './queue.js';
@@ -8,7 +9,32 @@ import { hostedSrt } from './srt.js';
 import { HostedState, errorCode, type ErrorPhase, type Installation, type Metric } from './state.js';
 import { SafeError, type Config, type MediaFile, type SubtitleExtra, type SubtitleTrack } from '../types.js';
 
-type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest };
+/** hints: display-only language/partial info per track number; never part of the caption ticket. */
+type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint> };
+type SourceHint = { prefer?: string; exclude?: string[] };
+/** Failures the viewer can act on (pick another source, wait): shown as a one-line subtitle instead of an empty list. */
+export const NOTICES: Record<string, string> = {
+  ambiguous_source: 'Este nome de arquivo existe em versões diferentes. Escolha outra fonte. / Ambiguous source, pick another one.',
+  exact_mkv_filename_required: 'Só arquivos MKV têm legenda embutida extraível. Escolha uma fonte .mkv. / MKV sources only.',
+  exact_source_not_found: 'Fonte não encontrada no provedor de torrents. Escolha outra fonte. / Source not found.',
+  media_too_large: 'Arquivo grande demais para extração. Escolha uma fonte menor. / File too large.',
+  slow_swarm: 'O torrent desta fonte não está entregando dados agora. Tente outra fonte ou abra de novo em alguns minutos. / Torrent unavailable now.',
+  rate_limited: 'Limite por hora atingido. Tente de novo mais tarde. / Hourly limit reached.',
+  missing_language: 'Este arquivo não tem legenda embutida no seu idioma. Escolha outra fonte. / No embedded subtitle in your language.',
+};
+function noticeCode(error: unknown): string | undefined {
+  if (!(error instanceof SafeError) && !(error instanceof Error && error.name === 'TimeoutError')) return;
+  const code = error instanceof SafeError ? error.code : 'timeout';
+  if (code.startsWith('media_too_large') || code === 'media_piece_cache_budget') return 'media_too_large';
+  if (['range_upstream_unavailable', 'truncated_partial_response', 'source_swarm_unavailable', 'timeout', 'extraction_timeout', 'torrent_initialization_timeout', 'source_verification_timeout', 'torrent_backend_unavailable', 'torrent_initialization_failed'].includes(code)) return 'slow_swarm';
+  return code in NOTICES ? code : undefined;
+}
+function deadSwarm(error: unknown) {
+  return error instanceof SafeError ? ['range_upstream_unavailable', 'truncated_partial_response'].includes(error.code) : error instanceof Error && error.name === 'TimeoutError';
+}
+/** Service-wide budget for speculative preparation; never charged to an installation. */
+const PREPARE_OWNER = 'service:prepare';
+const PREPARE_PER_HOUR = 4;
 /** A shared job's failure is recorded once, by the phase that raised it, not again by merged waiters. */
 const recordedFailures = new WeakSet<object>();
 export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
@@ -17,7 +43,7 @@ export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
   return createHash('sha256').update(JSON.stringify(['verified-original-caption-v1', extra.filename.normalize('NFC'), extra.videoSize, extra.videoHash!.toLowerCase()])).digest('hex');
 }
 export type MediaRequest = { type: string; id: string; extra: SubtitleExtra };
-type Operations = { resolve: (request: MediaRequest) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void>; downloadedBytes?: () => Promise<number | null> };
+type Operations = { resolve: (request: MediaRequest, hint?: SourceHint) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void>; downloadedBytes?: () => Promise<number | null> };
 export function requestKey(request: MediaRequest): string {
   const { type, id, extra } = request;
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new SafeError('unsupported_media_id');
@@ -29,6 +55,24 @@ export function requestKey(request: MediaRequest): string {
 
 /** A 1.5 GiB segment each: enough for 8 GiB files with headroom for re-downloaded edge pieces. */
 const MAX_SEGMENTS = 8;
+
+/**
+ * List order: the installation's main (first) language always comes first, Brazilian before
+ * other Portuguese, complete before forced/signs tracks; then its other languages, then the rest.
+ * Array.prototype.sort is stable, so ties keep the file's track order.
+ */
+function rank(languages: string[], shown: { lang: string; label: string; partial: boolean }) {
+  const position = languages.indexOf(shown.lang);
+  if (position < 0) return 1000;
+  return position * 10 + (shown.partial ? 5 : 0) + (shown.lang === 'por' && !/brasil/i.test(shown.label) ? 1 : 0);
+}
+/** Language and label shown in Stremio: the tagged language, or a hint for untagged (und) tracks. */
+function display(catalog: Catalog, track: SubtitleTrack) {
+  const hint = catalog.hints?.[track.number];
+  const partial = !!hint?.partial;
+  if (track.lang !== 'und' || !hint?.lang) return { lang: track.lang, label: track.label + (partial ? ' (parcial)' : ''), partial };
+  return { lang: hint.lang, label: `${subtitleLanguage(hint.lang).label} (detectado) - embarcada #${track.number}` + (partial ? ' (parcial)' : ''), partial };
+}
 
 export class HostedService {
   readonly queue = new FairQueue();
@@ -42,7 +86,7 @@ export class HostedService {
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
     if (config.engineMode !== 'torrent' || new URL(config.engineUrl).origin !== 'http://127.0.0.1:11470') throw new SafeError('independent_loopback_engine_required');
     this.engine = new Engine(config.engineUrl, fetch, 'torrent');
-    this.operations = operations || { resolve: r => this.engine.resolve(r.extra, r), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release(), downloadedBytes: () => this.engine.downloadedBytes() };
+    this.operations = operations || { resolve: (r, hint) => this.engine.resolve(r.extra, { type: r.type, id: r.id, ...hint }), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release(), downloadedBytes: () => this.engine.downloadedBytes() };
     this.timer = setInterval(() => { void this.housekeep(); }, 60000); this.timer.unref();
   }
   async housekeep() {
@@ -66,6 +110,19 @@ export class HostedService {
     if (this.requests.size > 2000) this.requests.delete(this.requests.keys().next().value!);
   }
   async subtitles(user: Installation, request: MediaRequest, token: string) {
+    try { return await this.listing(user, request, token); }
+    catch (error) {
+      // Already recorded in telemetry by the phase that failed.
+      const code = noticeCode(error);
+      if (!code) throw error;
+      return { subtitles: [this.notice(user, token, code)], cacheMaxAge: 0 };
+    }
+  }
+  private notice(user: Installation, token: string, code: string) {
+    const lang = user.languages.find(l => l !== 'all') || 'por';
+    return { id: `ssb-notice-${code}`, lang, label: 'Hospedado: ' + NOTICES[code]!.split(' / ')[0], url: new URL(`/${token}/notice/${code}.srt`, this.config.publicBaseUrl).toString() };
+  }
+  private async listing(user: Installation, request: MediaRequest, token: string) {
     const received = performance.now();
     let key: string;
     try { key = requestKey(request); } catch (error) { this.fail(user, 'catalog_error', received, 'request', error); throw error; }
@@ -96,6 +153,7 @@ export class HostedService {
     }
     else {
       const submitted = performance.now();
+      this.cancelPreparation();
       catalog = await this.queue.submit(user.id, 'catalog:' + key, async () => {
         let phase: ErrorPhase = 'limit';
         this.state.record(user.id, 'queue_wait', performance.now() - submitted);
@@ -108,13 +166,28 @@ export class HostedService {
           this.state.consume(user.id, 'cold', 6, 3600000);
           phase = 'resolve';
           const resolving = performance.now();
-          const file = await this.operations.resolve(request);
+          let file = await this.operations.resolve(request);
           this.state.record(user.id, 'resolve', performance.now() - resolving);
           this.lastCatalog = { status: 'discovering', ...identity }; phase = 'discover';
           const discovering = performance.now();
-          const tracks = await this.operations.discover(file, this.config);
+          // A source whose swarm delivers nothing is skipped for the next equivalent one (same name and size).
+          const excluded: string[] = [];
+          let discovered;
+          for (;;) {
+            try { discovered = await this.operations.discover(file, this.config); break; }
+            catch (error) {
+              if (!deadSwarm(error) || excluded.length >= 2 || !this.operations.release) throw error;
+              excluded.push(file.engine); phase = 'resolve';
+              this.state.record(user.id, 'source_retry');
+              await this.releaseWhenIdle();
+              file = await this.operations.resolve(request, { exclude: excluded });
+              phase = 'discover';
+            }
+          }
           this.state.record(user.id, 'discover', performance.now() - discovering);
-          const result = { file, tracks, request };
+          const hints: Record<string, TrackHint> = {};
+          const tracks = discovered.map(({ hint, ...track }) => { if (hint && (hint.lang || hint.partial)) hints[track.number] = hint; return track; });
+          const result: Catalog = { file, tracks, request, ...(Object.keys(hints).length ? { hints } : {}) };
           this.state.saveCatalog(key, result);
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
           // Without the client's hash, a source shared by several torrents was matched by exact name and size only.
@@ -128,16 +201,52 @@ export class HostedService {
       }).catch(error => { this.fail(user, 'catalog_error', submitted, 'queue', error); throw error; });
     }
     const preferred = new Set(user.languages);
-    const tracks = preferred.has('all') ? catalog.tracks : [...catalog.tracks].sort((a, b) => Number(preferred.has(b.lang)) - Number(preferred.has(a.lang)));
-    const subtitles = tracks.map(track => {
+    const shown = catalog.tracks.map(track => ({ track, ...display(catalog!, track) }));
+    const tracks = preferred.has('all') ? shown : [...shown].sort((a, b) => rank(user.languages, a) - rank(user.languages, b));
+    const subtitles = tracks.map(({ track, lang, label }) => {
       const caption = trackTicket(catalog!.file, track, this.config).key;
       this.state.grant(user.id, caption);
-      const full = { id: `ssb-${track.lang}-${caption}`, lang: track.lang, label: 'Hospedado: ' + track.label + ' - Completa', url: new URL(`/${token}/subtitle/${key}/${caption}.srt`, this.config.publicBaseUrl).toString() };
-      return full;
+      return { id: `ssb-${lang}-${caption}`, lang, label: 'Hospedado: ' + label + ' - Completa', url: new URL(`/${token}/subtitle/${key}/${caption}.srt`, this.config.publicBaseUrl).toString() };
     });
+    if (!preferred.has('all') && !shown.some(t => preferred.has(t.lang) && !t.partial)) subtitles.push(this.notice(user, token, 'missing_language'));
+    this.schedulePreparation(user, key, catalog);
     return { subtitles, cacheMaxAge: 0 };
   }
-  private async prepare(user: Installation, catalogKey: string, catalog: Catalog, track: SubtitleTrack): Promise<string> {
+  /** The installation's first language with a complete (not forced/signs) track; Brazilian first for Portuguese. */
+  private preferredTrack(user: Installation, catalog: Catalog): SubtitleTrack | undefined {
+    if (user.languages.includes('all')) return;
+    for (const lang of user.languages) {
+      const candidates = catalog.tracks.filter(track => { const shown = display(catalog, track); return shown.lang === lang && !shown.partial; });
+      const best = candidates.find(track => /brasil/i.test(track.label)) || candidates[0];
+      if (best) return best;
+    }
+  }
+  private preparing?: { key: string; controller: AbortController };
+  /** Start the viewer's track right after the catalog, while the TV is still on the list; only when nothing else waits. */
+  private schedulePreparation(user: Installation, catalogKey: string, catalog: Catalog) {
+    const track = this.preferredTrack(user, catalog);
+    if (!track) return;
+    const key = trackTicket(catalog.file, track, this.config).key;
+    setImmediate(() => void (async () => {
+      try {
+        if (this.preparing || this.closing || this.queue.status.active || this.queue.status.queued || this.queue.has('caption:' + key)) return;
+        if (await this.state.read(key) !== null) return;
+        this.state.consume(PREPARE_OWNER, 'prepare', PREPARE_PER_HOUR, 3600000);
+      } catch { return; }
+      const controller = new AbortController();
+      this.preparing = { key, controller };
+      this.state.record(user.id, 'prepare');
+      await this.prepare(user, catalogKey, catalog, track, controller.signal).catch(() => {});
+      if (this.preparing?.controller === controller) this.preparing = undefined;
+    })());
+  }
+  /** Real requests for other work always win: stop a speculative extraction (its checkpoint is kept). */
+  private cancelPreparation(except?: string) {
+    if (!this.preparing) return;
+    if (this.preparing.key === except) { this.preparing = undefined; return; } // claimed by the viewer: no longer cancellable
+    this.preparing.controller.abort(); this.preparing = undefined;
+  }
+  private async prepare(user: Installation, catalogKey: string, catalog: Catalog, track: SubtitleTrack, stop?: AbortSignal): Promise<string> {
     const key = trackTicket(catalog.file, track, this.config).key;
     const cached = await this.state.read(key);
     if (cached !== null) { this.metrics.captionsCached++; this.state.record(user.id, 'caption_hit'); return cached; }
@@ -155,10 +264,10 @@ export class HostedService {
         if (!request) throw new SafeError('reopen_episode_required');
         if (requestKey(request) !== catalogKey) throw new SafeError('catalog_context_mismatch');
         phase = 'limit';
-        this.state.consume(user.id, 'extractions', 6, 3600000);
+        if (!stop) this.state.consume(user.id, 'extractions', 6, 3600000);
         const resolveSource = async () => {
           phase = 'resolve';
-          const file = await this.operations.resolve(request);
+          const file = await this.operations.resolve(request, { prefer: catalog.file.engine });
           if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
           return file;
         };
@@ -173,7 +282,7 @@ export class HostedService {
           // Read the torrent counter before release() retires the torrent and resets it.
           const count = async () => { const after = await counter(); downloaded = downloaded !== null && before !== null && after !== null && after >= before ? downloaded + after - before : null; };
           try {
-            result = await this.operations.extract(file, { ...this.config, subtitleReaders: 12 }, track, (completed, total) => { progressed = completed; this.lastJob = { status: 'extracting', language: track.lang, completed, total, segment }; }, text => this.state.put(key, text, 'preview'));
+            result = await this.operations.extract(file, { ...this.config, subtitleReaders: 12 }, track, (completed, total) => { progressed = completed; this.lastJob = { status: 'extracting', language: track.lang, completed, total, segment }; }, text => this.state.put(key, text, 'preview'), stop);
             await count(); break;
           } catch (error) {
             // The piece cache filled before the track finished: the checkpoint keeps every
@@ -189,6 +298,7 @@ export class HostedService {
           }
         }
         const text = hostedSrt(result.text);
+        if (track.lang === 'und') this.rememberDetectedLanguage(catalogKey, track.number, result.text);
         await this.state.put(key, text);
         if (await this.state.read(key) !== text) throw new SafeError('cache_verification_failed');
         if (result.checkpointKey) await discardCompletedCheckpoint(this.config, result.checkpointKey).catch(() => { this.metrics.cleanupErrors++; });
@@ -205,11 +315,19 @@ export class HostedService {
       } finally { release(); releaseWork(); await this.housekeep(); }
     }).catch(error => { this.fail(user, 'extract_error', submitted, 'queue', error); throw error; });
   }
+  private rememberDetectedLanguage(catalogKey: string, number: number, text: string) {
+    try {
+      const lang = textLanguage(text), current = this.state.catalog<Catalog>(catalogKey);
+      if (!lang || !current || current.hints?.[number]?.lang) return;
+      this.state.saveCatalog(catalogKey, { ...current, hints: { ...current.hints, [number]: { ...current.hints?.[number], lang } } });
+    } catch { /* Labels are cosmetic. */ }
+  }
   async caption(user: Installation, catalogKey: string, key: string, preview = false): Promise<string | null> {
     if (!/^[a-f0-9]{64}$/.test(catalogKey) || !/^[a-f0-9]{64}$/.test(key) || !this.state.permitted(user.id, key)) throw new SafeError('caption_not_authorized');
     const cached = await this.state.read(key);
     if (cached !== null) { this.metrics.captionsCached++; this.state.record(user.id, 'caption_hit'); return cached; }
     if (preview) return this.state.read(key, 'preview');
+    this.cancelPreparation(key);
     const catalog = this.state.catalog<Catalog>(catalogKey);
     if (!catalog) throw new SafeError('reopen_episode_required');
     const track = catalog.tracks.find(t => trackTicket(catalog.file, t, this.config).key === key);
@@ -217,5 +335,6 @@ export class HostedService {
     return this.prepare(user, catalogKey, catalog, track);
   }
   status() { return { queue: this.queue.status, cache: this.state.stats(), lastJob: this.lastJob, lastCatalog: this.lastCatalog, telemetry: this.state.telemetry(), ...this.metrics }; }
-  async close() { clearInterval(this.timer); await this.queue.close(); await this.housekeep(); this.state.close(); }
+  private closing = false;
+  async close() { this.closing = true; this.cancelPreparation(); clearInterval(this.timer); await this.queue.close(); await this.housekeep(); this.state.close(); }
 }
