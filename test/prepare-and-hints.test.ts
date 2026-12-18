@@ -53,7 +53,7 @@ test('no preparation for "all languages", partial tracks only, or past the servi
   await withService({ ...ops, discover: async () => [{ ...track(3, 'por', 'Portugues'), hint: { partial: true } }] }, ['por'], async (service, _state, user) => {
     const listed = await service.subtitles(user.installation, request, user.token); await settle();
     assert.ok(listed.subtitles.some(s => s.label.includes('(parcial)')));
-    assert.ok(listed.subtitles.some(s => s.id === 'ssb-notice-missing_language'), 'a forced-only file has no complete track in the language');
+    assert.ok(!listed.subtitles.some(s => s.id.startsWith('ssb-notice-')), 'no notice entry when the language has only partial tracks');
   });
   assert.equal(extractions, 0);
   await withService(ops, ['por'], async (service, state, user) => {
@@ -103,7 +103,7 @@ test('untagged tracks are labelled from their name, then from their text after e
     const { subtitles } = await service.subtitles(user.installation, request, user.token);
     assert.equal(subtitles[0]!.lang, 'eng');
     assert.match(subtitles[0]!.label, /English \(detectado\)/);
-    assert.equal(subtitles.at(-1)!.id, 'ssb-notice-missing_language');
+    assert.ok(!subtitles.some(s => s.id.startsWith('ssb-notice-')), 'no notice entry for a missing language');
   });
   await withService({ resolve: async () => file(), discover: async () => [track(3, 'und', 'Undetermined', 'und')], extract: async () => done(english) }, ['eng'], async (service, _state, user) => {
     const first = await service.subtitles(user.installation, request, user.token);
@@ -136,5 +136,16 @@ test('the main language always leads the list: Brazilian first, complete before 
     assert.deepEqual(subtitles.map(s => s.label.replace('Hospedado: ', '').replace(' - Completa', '')), [
       'Portugues (Brasil)', 'Portugues', 'Portugues (Brasil) (parcial)', 'Spanish', 'English']);
     assert.deepEqual(subtitles.map(s => s.url.match(/([a-f0-9]{64})\.srt$/)![1]).length, 5);
+  });
+});
+
+test('a file without any embedded subtitle lists nothing, and one without the viewer language lists only real tracks', async () => {
+  await withService({ resolve: async () => file(), discover: async () => [], extract: async () => done() }, ['por'], async (service, _state, user) => {
+    const listed = await service.subtitles(user.installation, request, user.token); await settle();
+    assert.deepEqual(listed.subtitles, []);
+  });
+  await withService({ resolve: async () => file(), discover: async () => [track(2, 'eng', 'English')], extract: async () => done() }, ['por'], async (service, _state, user) => {
+    const listed = await service.subtitles(user.installation, request, user.token); await settle();
+    assert.deepEqual(listed.subtitles.map(s => s.lang), ['eng']);
   });
 });
