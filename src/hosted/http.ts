@@ -4,6 +4,7 @@ import { HostedService, NOTICES, type RequestDiagnostics } from './service.js';
 import { SafeError } from '../types.js';
 import { sendSubtitleResponse } from '../subtitle-response.js';
 import { PublicRegistration, registrationPage, registrationScript, registrationPrivacy } from './registration.js';
+import { AddonError, addonField, addonFetcher, addonList, addonScript, addonStyle, checkManifests, type AddonJson } from '../stream-addons.js';
 import { errorCode } from './state.js';
 import { fileKind, requestLog } from './request-log.js';
 
@@ -13,20 +14,20 @@ const manifest = {
   resources: ['subtitles'], types: ['movie', 'series'], catalogs: [],
   behaviorHints: { configurable: true, configurationRequired: false },
 };
-const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Samsung Subtitle Bridge</title><style>body{font:16px system-ui;background:#151819;color:#eee;margin:0}main{max-width:420px;margin:10vh auto;padding:24px}h1{font-size:26px}label{display:block;margin:16px 0}input,button,select{box-sizing:border-box;width:100%;padding:12px;font:inherit;border:1px solid #62676b;border-radius:4px;background:#252a2c;color:#fff}button{background:#168974;cursor:pointer}p{line-height:1.5}a{color:#71d8c3}button:focus-visible{outline:2px solid #fff;outline-offset:3px}.install-notice{position:fixed;z-index:10;left:50%;bottom:16px;transform:translateX(-50%);box-sizing:border-box;width:min(480px,calc(100% - 32px));margin:0;padding:14px 18px;border:1px solid #4bbca6;border-radius:4px;background:#203b35;color:#f0fffb;font-size:14px;line-height:1.4;box-shadow:0 6px 24px #0006}body{padding-bottom:120px}#result{overflow-wrap:anywhere}</style><main><h1>Samsung Subtitle Bridge</h1><form id="f"><label>Idioma / Language<select id="language"><option value="por">Português</option><option value="eng">English</option><option value="spa">Español</option><option value="jpn">日本語</option><option value="fra">Français</option><option value="deu">Deutsch</option><option value="ita">Italiano</option><option value="all">Todos os idiomas / All languages</option></select></label><label>Código de acesso / Access code<input id="invite" type="password" autocomplete="off" required maxlength="128"></label><button>Instalar no Stremio / Install</button></form><p id="result" role="status"></p><p><a href="https://buymeacoffee.com/hey_leao" rel="noreferrer">Buy me a coffee</a></p></main><script src="/configure.js"></script></html>`;
-const script = String.raw`let installUrl='',noticeTimer;
+const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Samsung Subtitle Bridge</title><style>body{font:16px system-ui;background:#151819;color:#eee;margin:0}main{max-width:420px;margin:10vh auto;padding:24px}h1{font-size:26px}label{display:block;margin:16px 0}input,button,select{box-sizing:border-box;width:100%;padding:12px;font:inherit;border:1px solid #62676b;border-radius:4px;background:#252a2c;color:#fff}button{background:#168974;cursor:pointer}p{line-height:1.5}a{color:#71d8c3}button:focus-visible{outline:2px solid #fff;outline-offset:3px}.install-notice{position:fixed;z-index:10;left:50%;bottom:16px;transform:translateX(-50%);box-sizing:border-box;width:min(480px,calc(100% - 32px));margin:0;padding:14px 18px;border:1px solid #4bbca6;border-radius:4px;background:#203b35;color:#f0fffb;font-size:14px;line-height:1.4;box-shadow:0 6px 24px #0006}body{padding-bottom:120px}#result{overflow-wrap:anywhere}${addonStyle}</style><main><h1>Samsung Subtitle Bridge</h1><form id="f"><label>Idioma / Language<select id="language"><option value="por">Português</option><option value="eng">English</option><option value="spa">Español</option><option value="jpn">日本語</option><option value="fra">Français</option><option value="deu">Deutsch</option><option value="ita">Italiano</option><option value="all">Todos os idiomas / All languages</option></select></label>${addonField}<label>Código de acesso / Access code<input id="invite" type="password" autocomplete="off" required maxlength="128"></label><button>Instalar no Stremio / Install</button></form><p id="result" role="status"></p><p><a href="https://buymeacoffee.com/hey_leao" rel="noreferrer">Buy me a coffee</a></p></main><script src="/configure.js"></script></html>`;
+const script = addonScript + String.raw`let installUrl='',noticeTimer;
 function openInstalledApp(){const r=document.getElementById('result');r.hidden=false;r.className='install-notice';r.textContent='Instalação pronta. Abrindo o Stremio… / Installation ready. Opening Stremio…';clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>{r.hidden=true},9000);try{window.location.assign(installUrl)}catch{r.textContent='Instalação pronta. Abertura automática indisponível. / Installation ready. Automatic opening unavailable.'}}
 document.getElementById('f').addEventListener('submit',async e=>{e.preventDefault();const b=e.target.querySelector('button'),r=document.getElementById('result');if(installUrl){openInstalledApp();return}b.disabled=true;r.hidden=false;r.className='';r.textContent='Preparando / Preparing…';try{
 
-const response=await fetch('/installations',{method:'POST',headers:{'Content-Type':'application/json','X-Install-Key':document.getElementById('invite').value},body:JSON.stringify({languages:[document.getElementById('language').value]})});if(!response.ok)throw Error();const data=await response.json(),target=new URL(data.installUrl);if(target.protocol!=='stremio:'||!target.hostname||target.username||target.password||target.search||target.hash||!/^\/[a-f0-9]{64}\/manifest[.]json$/.test(target.pathname))throw Error('invalid_install_url');installUrl=target.href;document.getElementById('language').disabled=true;b.className='install-ready';b.textContent='Abrir novamente / Open again';document.getElementById('invite').value='';document.getElementById('invite').disabled=true;openInstalledApp();
-}catch{r.textContent='Instalação indisponível. Verifique os dados ou tente mais tarde. / Installation unavailable. Check the details or try later.';}finally{b.disabled=false}});`;
+const response=await fetch('/installations',{method:'POST',headers:{'Content-Type':'application/json','X-Install-Key':document.getElementById('invite').value},body:JSON.stringify({languages:[document.getElementById('language').value],addons:readAddons()})});if(!response.ok)throw await installFailure(response);const data=await response.json(),target=new URL(data.installUrl);if(target.protocol!=='stremio:'||!target.hostname||target.username||target.password||target.search||target.hash||!/^\/[a-f0-9]{64}\/manifest[.]json$/.test(target.pathname))throw Error('invalid_install_url');installUrl=target.href;document.getElementById('language').disabled=true;document.getElementById('addons').disabled=true;if(data.credentialsRemoved)document.getElementById('addons-help').textContent='A chave de debrid do endereço não foi guardada. / The debrid key in the address was not stored.';b.className='install-ready';b.textContent='Abrir novamente / Open again';document.getElementById('invite').value='';document.getElementById('invite').disabled=true;openInstalledApp();
+}catch(x){r.textContent=x?.help||'Instalação indisponível. Verifique os dados ou tente mais tarde. / Installation unavailable. Check the details or try later.';}finally{b.disabled=false}});`;
 async function jsonBody(request: IncomingMessage) {
   let text = '';
-  for await (const chunk of request) { text += chunk.toString(); if (Buffer.byteLength(text) > 4096) throw new SafeError('request_budget'); }
+  for await (const chunk of request) { text += chunk.toString(); if (Buffer.byteLength(text) > 12288) throw new SafeError('request_budget'); }
   return JSON.parse(text);
 }
 function sameKey(a: string, b: string) { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
-export function hostedHttp(service: HostedService, inviteKey: string, registration?: PublicRegistration, registrationLocked = false) {
+export function hostedHttp(service: HostedService, inviteKey: string, registration?: PublicRegistration, registrationLocked = false, addonJson: AddonJson = addonFetcher()) {
   if (!/^[a-f0-9]{64}$/.test(inviteKey)) throw new SafeError('private_preview_key_required');
   const configuredManifest = registration ? { ...manifest, id: 'org.heyleao.samsung-subtitle-bridge', name: 'Samsung Subtitle Bridge', behaviorHints: { configurable: false, configurationRequired: false } } : manifest;
   const server = createServer(async (request, response) => {
@@ -54,9 +55,14 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
         if (registrationLocked) return send(503, { error: 'registration_unavailable' });
         if (!registration && !sameKey(String(request.headers['x-install-key'] || ''), inviteKey)) return send(403, { error: 'invalid_installation_key' });
         const body = await jsonBody(request);
-        const { token } = registration ? await registration.install(request, body) : service.state.createInstallation(body.languages, 'external');
+        const { urls, removed } = addonList(body?.addons, service.vault?.allowPrivateConfig);
+        if (urls.length && !service.vault) throw new SafeError('unsupported_addons');
+        const verify = () => checkManifests(urls, addonJson);
+        if (!registration) await verify();
+        const { token, installation } = registration ? await registration.install(request, body, verify) : service.state.createInstallation(body.languages, 'external');
+        if (urls.length) try { service.state.setAddons(installation.id, service.vault!.seal(installation.id, urls)); } catch (error) { service.state.revoke(token); throw error; }
         const manifestUrl = new URL(`/${token}/manifest.json`, service.config.publicBaseUrl).toString();
-        return send(201, { manifestUrl, installUrl: manifestUrl.replace(/^https?:/, 'stremio:') });
+        return send(201, { manifestUrl, installUrl: manifestUrl.replace(/^https?:/, 'stremio:'), ...(removed ? { credentialsRemoved: true } : {}) });
       }
       const match = url.pathname.match(/^\/([a-f0-9]{64})\/(.*)$/);
       if (!match) return send(404, { error: 'not_found' });
@@ -107,8 +113,8 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
     } catch (error) {
       const code = error instanceof SafeError ? error.code : 'service_unavailable';
       response.setHeader('retry-after', '30');
-      const status = /authorized/.test(code) ? 403 : /invalid|unsupported|required|duplicate|budget/.test(code) ? 400 : /queue|rate_limited|capacity|full/.test(code) ? 429 : 503;
-      send(status, { error: code });
+      const status = /authorized/.test(code) ? 403 : /invalid|unsupported|required|duplicate|budget|^addon_/.test(code) ? 400 : /queue|rate_limited|capacity|full/.test(code) ? 429 : 503;
+      send(status, { error: code, ...(error instanceof AddonError ? { slot: error.slot } : {}) });
     }
   });
   server.maxConnections = 64; server.headersTimeout = 5000; server.requestTimeout = 10000; server.timeout = 390000; server.maxRequestsPerSocket = 100;

@@ -8,11 +8,13 @@ import { FairQueue } from './queue.js';
 import { hostedSrt } from './srt.js';
 import { HostedState, errorCode, type ErrorPhase, type Installation, type Metric } from './state.js';
 import { addSearch, type SourceSearch } from '../source-search.js';
+import type { AddonVault } from '../stream-addons.js';
 import { SafeError, type Config, type MediaFile, type SubtitleExtra, type SubtitleTrack } from '../types.js';
 
-/** hints: display-only language/partial info per track number; never part of the caption ticket. */
-type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint> };
-type SourceHint = { prefer?: string; exclude?: string[] };
+/** viaAddons: found through an installation's own addons, so the default provider may not list it.
+ *  hints: display-only language/partial info per track number; never part of the caption ticket. */
+type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint>; viaAddons?: boolean };
+type SourceHint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: MediaFile };
 /** Failures the viewer can act on (pick another source, wait): shown as a one-line subtitle instead of an empty list. */
 export const NOTICES: Record<string, string> = {
   ambiguous_source: 'Este nome de arquivo existe em versões diferentes. Escolha outra fonte. / Ambiguous source, pick another one.',
@@ -96,7 +98,7 @@ export class HostedService {
   private lastJob: { status: string; language?: string; completed?: number; total?: number; segment?: number; error?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean } | null = null;
   private lastCatalog: { status: string; hasVideoHash: boolean; hasVideoSize: boolean; error?: string } | null = null;
   readonly metrics = { catalogsCached: 0, captionsCached: 0, cleanupRuns: 0, cleanupErrors: 0, removedFiles: 0, removedBytes: 0 };
-  constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
+  constructor(readonly config: Config, readonly state: HostedState, operations?: Operations, readonly vault?: AddonVault) {
     if (config.engineMode !== 'torrent' || new URL(config.engineUrl).origin !== 'http://127.0.0.1:11470') throw new SafeError('independent_loopback_engine_required');
     this.engine = new Engine(config.engineUrl, fetch, 'torrent');
     this.operations = operations || { resolve: (r, hint, searched) => this.engine.resolve(r.extra, { type: r.type, id: r.id, ...hint }, searched), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release(), downloadedBytes: () => this.engine.downloadedBytes() };
@@ -118,6 +120,11 @@ export class HostedService {
     }
   }
   segmentRetryMs = 1000;
+  /** The installation's own stream addons; none means the default provider. */
+  private addonsOf(user: Installation): string[] {
+    const sealed = this.vault && this.state.addons(user.id);
+    return sealed ? this.vault!.open(user.id, sealed) : [];
+  }
   /** Search counts of recent uncached catalogs, so every request merged into one job can log them. */
   private readonly searches = new Map<string, SourceSearch>();
   private rememberSearch(key: string, search: SourceSearch) {
@@ -183,9 +190,12 @@ export class HostedService {
     else {
       const submitted = performance.now();
       this.cancelPreparation();
+      const addons = this.addonsOf(user);
+      // Installations searching different addons must not share one search's failure.
+      const job = 'catalog:' + key + (addons.length ? ':' + createHash('sha256').update(JSON.stringify(addons)).digest('hex') : '');
       // Requests merged into a running job report that job's search; anything older is stale.
-      if (!this.queue.has('catalog:' + key)) this.searches.delete(key);
-      catalog = await this.queue.submit(user.id, 'catalog:' + key, async () => {
+      if (!this.queue.has(job)) this.searches.delete(job);
+      catalog = await this.queue.submit(user.id, job, async () => {
         let phase: ErrorPhase = 'limit';
         this.state.record(user.id, 'queue_wait', performance.now() - submitted);
         const cached = this.state.catalog<Catalog>(key);
@@ -198,9 +208,9 @@ export class HostedService {
           try { this.state.check(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); } catch { throw new SafeError('search_rate_limited'); }
           phase = 'resolve';
           const resolving = performance.now();
-          const searched = (search: SourceSearch) => this.rememberSearch(key, search);
+          const searched = (search: SourceSearch) => this.rememberSearch(job, search);
           let file: MediaFile;
-          try { file = await this.operations.resolve(request, undefined, searched); }
+          try { file = await this.operations.resolve(request, addons.length ? { addons } : undefined, searched); }
           catch (error) { this.state.consume(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); throw error; }
           // A source was found: from here on (index reads, swarm retries) the request counts, even if it fails.
           this.state.consume(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
@@ -217,14 +227,14 @@ export class HostedService {
               excluded.push(file.engine); phase = 'resolve';
               this.state.record(user.id, 'source_retry');
               await this.releaseWhenIdle();
-              file = await this.operations.resolve(request, { exclude: excluded }, searched);
+              file = await this.operations.resolve(request, { exclude: excluded, ...(addons.length ? { addons } : {}) }, searched);
               phase = 'discover';
             }
           }
           this.state.record(user.id, 'discover', performance.now() - discovering);
           const hints: Record<string, TrackHint> = {};
           const tracks = discovered.map(({ hint, ...track }) => { if (hint && (hint.lang || hint.partial)) hints[track.number] = hint; return track; });
-          const result: Catalog = { file, tracks, request, ...(Object.keys(hints).length ? { hints } : {}) };
+          const result: Catalog = { file, tracks, request, ...(addons.length ? { viaAddons: true } : {}), ...(Object.keys(hints).length ? { hints } : {}) };
           this.state.saveCatalog(key, result);
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
           // Without the client's hash, a source shared by several torrents was matched by exact name and size only.
@@ -236,7 +246,7 @@ export class HostedService {
           throw error;
         }
       }).catch(error => { this.fail(user, 'catalog_error', submitted, 'queue', error); throw error; })
-        .finally(() => { diag.search = this.searches.get(key); });
+        .finally(() => { diag.search = this.searches.get(job); });
     }
     const preferred = new Set(user.languages);
     const shown = catalog.tracks.map(track => ({ track, ...display(catalog!, track) }));
@@ -305,7 +315,7 @@ export class HostedService {
         if (!stop) this.state.consume(user.id, 'extractions', 6, 3600000);
         const resolveSource = async () => {
           phase = 'resolve';
-          const file = await this.operations.resolve(request, { prefer: catalog.file.engine });
+          const file = await this.operations.resolve(request, { prefer: catalog.file.engine, ...(catalog.viaAddons ? { known: catalog.file } : {}) });
           if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
           return file;
         };

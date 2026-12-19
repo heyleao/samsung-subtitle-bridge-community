@@ -2,16 +2,21 @@ import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { openSubtitlesHash } from '../dist/src/engine.js';
 import { sameTorrentTextFiles } from '../dist/src/sidecars.js';
+import { addonFetcher, addonList, type AddonJson } from '../dist/src/stream-addons.js';
+import { addonHost, type AddonSearch } from '../dist/src/source-search.js';
 
 type Extra = { filename?: string; videoSize?: string; videoHash?: string };
 /** filename: the provider's name for a source found by the client's hash and size instead of its name. */
 type Source = { infoHash: string; fileIdx: number; sizeHint?: number; filename?: string };
+/** A source a catalog already chose and verified: opened directly, without searching again. */
+type Known = { infoHash: string; fileIdx: number; filename: string; size: number };
+type Hint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: Known };
 /** Counts for the request log (see src/source-search.ts); never names, hashes or sizes. */
-export type Trace = { provider?: 'torrentio'; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number } };
+export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number } };
 export function newTrace(): Trace { return { listed: 0, named: 0, candidates: 0, tested: 0, mismatch: { name: 0, size: 0, hash: 0 } }; }
 type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
-type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; fetcher?: typeof fetch; port?: number;
+type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; addonJson?: AddonJson; fetcher?: typeof fetch; port?: number;
   maxMediaBytes?: number; segmentBytes?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
 const MAX_RANGE = 8 * 1024 * 1024;
 // Per torrent entry; a segmented extraction starts a fresh entry for each segment.
@@ -78,23 +83,65 @@ function hashVerifiable(extra: Extra) { return !!extra && /^[a-f\d]{16}$/i.test(
 /** At most 4 candidates are fingerprinted, one torrent at a time (head and tail 64 KiB each). */
 const MAX_HASH_CANDIDATES = 4;
 
-export async function torrentioSources(type: string, id: string, extra: Extra, fetcher: typeof fetch = fetch, trace: Trace = newTrace()): Promise<Source[]> {
+function validateSearch(type: string, id: string, extra: Extra) {
   validateExtra(extra);
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new EngineError('unsupported_media_id');
+}
+
+export async function torrentioSources(type: string, id: string, extra: Extra, fetcher: typeof fetch = fetch, trace: Trace = newTrace()): Promise<Source[]> {
+  validateSearch(type, id, extra);
   trace.provider = 'torrentio';
   const url = `https://torrentio.strem.fun/stream/${type}/${encodeURIComponent(id)}.json`;
   const response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
   if (!response.ok) throw new EngineError('source_provider_unavailable', 503);
   const data = JSON.parse((await bounded(response, 2 * 1024 * 1024)).toString('utf8'));
   if (!Array.isArray(data.streams) || data.streams.length > 500) throw new EngineError('invalid_source_inventory', 502);
-  trace.listed = data.streams.length;
+  return selectSources(data.streams, extra, trace);
+}
+
+const ADDON_TIMEOUT_MS = 12000, MAX_ADDON_STREAMS = 1000;
+/**
+ * Asks every chosen addon at once and matches over all their answers; one that fails or is slow
+ * only loses its own entries. Streams that are ready-made links (debrid) have no torrent to read:
+ * they are counted, never opened.
+ */
+export async function addonSources(type: string, id: string, extra: Extra, addons: string[], json: AddonJson, trace: Trace = newTrace()): Promise<Source[]> {
+  validateSearch(type, id, extra);
+  trace.provider = 'addons';
+  const name = extra.filename?.normalize('NFC');
+  const answers = await Promise.all(addons.map(async (manifest, index) => {
+    const count: AddonSearch = { slot: index + 1, host: addonHost(new URL(manifest).hostname), outcome: 'ok', streams: 0, infohash: 0, usable: 0, url_only: 0, named: 0 };
+    let streams: any[] = [];
+    try {
+      const data = await json(manifest.replace(/manifest\.json$/, `stream/${type}/${encodeURIComponent(id)}.json`), { timeoutMs: ADDON_TIMEOUT_MS, maxBytes: 4 * 1024 * 1024 }) as { streams?: unknown } | null;
+      if (!Array.isArray(data?.streams)) count.outcome = 'invalid'; else streams = data.streams.slice(0, MAX_ADDON_STREAMS);
+    } catch (error) { const code = (error as { code?: unknown })?.code; count.outcome = code === 'addon_timeout' ? 'timeout' : code === 'addon_invalid_response' || code === 'addon_response_budget' ? 'invalid' : 'unavailable'; }
+    count.streams = streams.length;
+    for (const stream of streams) {
+      if (typeof stream?.infoHash !== 'string') { if (stream?.url || stream?.externalUrl) count.url_only++; continue; }
+      count.infohash++;
+      if (indexed(stream)) count.usable++;
+      if (name !== undefined && typeof stream.behaviorHints?.filename === 'string' && stream.behaviorHints.filename.normalize('NFC') === name) count.named++;
+    }
+    return { count, streams };
+  }));
+  trace.addons = answers.map(a => a.count);
+  if (answers.every(a => a.count.outcome !== 'ok')) throw new EngineError('source_provider_unavailable', 503);
+  return selectSources(answers.flatMap(a => a.streams), extra, trace);
+}
+/** Enough to open one exact file: torrent, position in it, and its name. */
+function indexed(stream: any): boolean {
+  return /^[a-f\d]{40}$/i.test(stream?.infoHash || '') && Number.isSafeInteger(stream.fileIdx) && stream.fileIdx >= 0 && stream.fileIdx <= 4095 && typeof stream.behaviorHints?.filename === 'string';
+}
+
+function selectSources(streams: any[], extra: Extra, trace: Trace): Source[] {
+  trace.listed = streams.length;
   const matches = new Map<string, Source>(), sizes = new Map<string, string | undefined>(), bySize: Source[] = [];
   const size = extra.videoSize === undefined ? undefined : Number(extra.videoSize);
-  for (const stream of data.streams) {
-    const hints = stream?.behaviorHints;
-    if (!hints || typeof hints.filename !== 'string') continue;
-    if (!/^[a-f\d]{40}$/i.test(stream.infoHash || '') || !Number.isSafeInteger(stream.fileIdx) || stream.fileIdx < 0 || stream.fileIdx > 4095) continue;
-    const printed = displayedSize(stream.title);
+  for (const stream of streams) {
+    if (!indexed(stream)) continue;
+    const hints = stream.behaviorHints;
+    const printed = displayedSize(stream.title) ?? displayedSize(stream.description);
     const source: Source = { infoHash: stream.infoHash.toLowerCase(), fileIdx: stream.fileIdx, ...(printed ? { sizeHint: printed.bytes } : {}) };
     const id = `${source.infoHash}:${source.fileIdx}`;
     // A source with the client's exact byte size (or, without it, a matching printed size) is a hash candidate.
@@ -105,7 +152,8 @@ export async function torrentioSources(type: string, id: string, extra: Extra, f
     if (size !== undefined && hints.videoSize !== undefined && Number(hints.videoSize) !== size) continue;
     // Without the provider's byte size, the printed size must fit the client's (different encodes share names).
     if (size !== undefined && hints.videoSize === undefined && printed && !matchesSizeHint(size, printed.bytes)) continue;
-    if (!matches.has(id)) { matches.set(id, source); sizes.set(id, printed?.text); }
+    // Two addons may list the same file; keep the entry that says its size.
+    if (!matches.has(id) || !sizes.get(id) && printed) { matches.set(id, source); sizes.set(id, printed?.text); }
   }
   trace.candidates = matches.size || (hashVerifiable(extra) ? bySize.length : 0);
   if (!matches.size) {
@@ -132,6 +180,7 @@ export function createTorrentAdapter(options: Options) {
   if (!options.authorization.startsWith('Basic ')) throw new EngineError('backend_auth_required');
   const fetcher = options.fetcher || fetch;
   const provider = options.provider || torrentioSources;
+  const addonJson = options.addonJson || addonFetcher();
   let entry: Entry | undefined;
   let resolving: Promise<unknown> | undefined;
   let resolvingKey: string | undefined;
@@ -201,13 +250,17 @@ export function createTorrentAdapter(options: Options) {
     catch (error) { faulted = true; throw error; }
   }
   /** prefer: the source a catalog already chose; exclude: sources whose swarm delivered nothing. */
-  async function resolve(type: string, id: string, extra: Extra, hint: { prefer?: string; exclude?: string[] } = {}, trace: Trace = newTrace()) {
+  async function resolve(type: string, id: string, extra: Extra, hint: Hint = {}, trace: Trace = newTrace()) {
     validateExtra(extra);
     const exclude = Array.isArray(hint.exclude) ? hint.exclude : [];
     if (hint.prefer !== undefined && !/^[a-f\d]{40}$/.test(hint.prefer) || exclude.length > 4 || exclude.some(h => typeof h !== 'string' || !/^[a-f\d]{40}$/.test(h))) throw new EngineError('invalid_source_hint');
+    const known = hint.known;
+    if (known !== undefined && (!known || !/^[a-f\d]{40}$/.test(known.infoHash) || !Number.isSafeInteger(known.fileIdx) || known.fileIdx < 0 || known.fileIdx > 4095 || !mkvName(known.filename) || !Number.isSafeInteger(known.size) || known.size < 1)) throw new EngineError('invalid_source_hint');
+    let addons: string[];
+    try { addons = addonList(hint.addons, true).urls; } catch { throw new EngineError('invalid_source_hint'); }
     if (closed) throw new EngineError('engine_stopping', 503);
     if (faulted) throw new EngineError('engine_recovery_required', 503);
-    const key = JSON.stringify([type, id, extra.filename?.normalize('NFC') ?? null, extra.videoSize, extra.videoHash, hint.prefer ?? null, [...exclude].sort()]);
+    const key = JSON.stringify([type, id, extra.filename?.normalize('NFC') ?? null, extra.videoSize, extra.videoHash, hint.prefer ?? null, [...exclude].sort(), ...(addons.length || known ? [addons, known ?? null] : [])]);
     if (resolving) {
       if (resolvingKey === key) return resolving;
       throw new EngineError('resolution_busy', 429);
@@ -216,13 +269,14 @@ export function createTorrentAdapter(options: Options) {
       // A live, verified source is pinned until retirement. Discovery and extraction
       // of that exact request must not wait on the provider a second time.
       if (entry?.requestKey === key) { entry.touched = Date.now(); return inventory(); }
-      const found = await provider(type, id, extra, fetcher, trace);
+      const found: Source[] = known ? [{ infoHash: known.infoHash, fileIdx: known.fileIdx, filename: known.filename }]
+        : addons.length ? await addonSources(type, id, extra, addons, addonJson, trace) : await provider(type, id, extra, fetcher, trace);
       const sources = found.filter(s => !exclude.includes(s.infoHash)).sort((a, b) => Number(b.infoHash === hint.prefer) - Number(a.infoHash === hint.prefer));
       if (found.length && !sources.length) throw new EngineError('source_swarm_unavailable', 503);
       // Several sources: check the OpenSubtitles hash when the client sent one, otherwise
       // the provider's printed size (all equal, see torrentioSources) against the real length.
       // A source found by size instead of name is always fingerprinted before it is used.
-      const byHash = sources.some(s => s.filename !== undefined);
+      const byHash = !known && sources.some(s => s.filename !== undefined);
       if (byHash && !hashVerifiable(extra)) throw new EngineError('exact_source_not_found', 409);
       const verify = byHash || sources.length > 1 && hashVerifiable(extra);
       const bySize = sources.length > 1 && !verify;
@@ -231,7 +285,7 @@ export function createTorrentAdapter(options: Options) {
       /** The torrent's real file must carry the expected name and size; the trace keeps which one did not. */
       function compare(file: File | undefined, source: Source, trace: Trace): asserts file is File {
         const otherName = file?.name.normalize('NFC') !== (source.filename ?? extra.filename)?.normalize('NFC');
-        const otherSize = !!file && (extra.videoSize !== undefined && Number(extra.videoSize) !== file.length || bySize && !matchesSizeHint(file.length, source.sizeHint!));
+        const otherSize = !!file && (extra.videoSize !== undefined && Number(extra.videoSize) !== file.length || !!known && known.size !== file.length || bySize && !matchesSizeHint(file.length, source.sizeHint!));
         trace.tested++;
         if (otherName) trace.mismatch.name++;
         if (otherSize) trace.mismatch.size++;
@@ -307,7 +361,7 @@ export function createTorrentAdapter(options: Options) {
     let bytes = 0;
     for await (const chunk of request) {
       bytes += chunk.length;
-      if (bytes > 8192) throw new EngineError('request_budget', 413);
+      if (bytes > 16384) throw new EngineError('request_budget', 413);
       chunks.push(chunk);
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -336,7 +390,7 @@ export function createTorrentAdapter(options: Options) {
         const trace = newTrace();
         // No provider in the trace: the pinned source or a shared resolution answered, nothing was searched.
         const search = () => trace.provider ? { search: trace } : {};
-        try { return reply(200, { ...await resolve(value.type, value.id, value.extra, { prefer: value.prefer, exclude: value.exclude }, trace) as object, ...search() }); }
+        try { return reply(200, { ...await resolve(value.type, value.id, value.extra, { prefer: value.prefer, exclude: value.exclude, addons: value.addons, known: value.known }, trace) as object, ...search() }); }
         catch (error) { const { status, code } = failure(error); return reply(status, { error: code, ...search() }); }
       }
       if (request.method === 'POST' && request.url === '/retire') {
