@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { openSubtitlesHash } from '../dist/src/engine.js';
 import { sameTorrentTextFiles } from '../dist/src/sidecars.js';
 import { addonFetcher, addonList, type AddonJson } from '../dist/src/stream-addons.js';
-import { addonHost, type AddonSearch } from '../dist/src/source-search.js';
+import { addonHost, type AddonSearch, type MetadataSearch } from '../dist/src/source-search.js';
 
 type Extra = { filename?: string; videoSize?: string; videoHash?: string };
 /** filename: the provider's name for a source found by the client's hash and size instead of its name. */
@@ -11,8 +11,11 @@ type Source = { infoHash: string; fileIdx: number; sizeHint?: number; filename?:
 /** A source a catalog already chose and verified: opened directly, without searching again. */
 type Known = { infoHash: string; fileIdx: number; filename: string; size: number };
 type Hint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: Known };
+/** A torrent the provider lists without saying which file it holds. Never part of the trace. */
+export type Unlisted = { infoHash: string; title: string; seeders?: number; sizeHint?: number; filename?: string };
+type Listing = { until: number; files?: { index: number; name: string; length: number }[] };
 /** Counts for the request log (see src/source-search.ts); never names, hashes or sizes. */
-export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number } };
+export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; metadata?: MetadataSearch; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number } };
 export function newTrace(): Trace { return { listed: 0, named: 0, candidates: 0, tested: 0, mismatch: { name: 0, size: 0, hash: 0 } }; }
 type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
@@ -82,13 +85,19 @@ export function validateExtra(extra: Extra): void {
 function hashVerifiable(extra: Extra) { return !!extra && /^[a-f\d]{16}$/i.test(extra.videoHash || '') && /^\d{1,12}$/.test(extra.videoSize || '') && Number(extra.videoSize) >= 131072; }
 /** At most 4 candidates are fingerprinted, one torrent at a time (head and tail 64 KiB each). */
 const MAX_HASH_CANDIDATES = 4;
+/**
+ * Torrents listed without file details: measured on the server, 11 of the 14 that answered did so
+ * within 3 s, and the TV gives up on a list after about 9 s.
+ */
+const MAX_METADATA_LOOKUPS = 4, METADATA_BUDGET_MS = 4000;
+const MAX_LISTINGS = 100, LISTING_TTL_MS = 6 * 3600000, LISTING_RETRY_MS = 10 * 60000;
 
 function validateSearch(type: string, id: string, extra: Extra) {
   validateExtra(extra);
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new EngineError('unsupported_media_id');
 }
 
-export async function torrentioSources(type: string, id: string, extra: Extra, fetcher: typeof fetch = fetch, trace: Trace = newTrace()): Promise<Source[]> {
+export async function torrentioSources(type: string, id: string, extra: Extra, fetcher: typeof fetch = fetch, trace: Trace = newTrace(), unlisted: Unlisted[] = []): Promise<Source[]> {
   validateSearch(type, id, extra);
   trace.provider = 'torrentio';
   const url = `https://torrentio.strem.fun/stream/${type}/${encodeURIComponent(id)}.json`;
@@ -96,7 +105,7 @@ export async function torrentioSources(type: string, id: string, extra: Extra, f
   if (!response.ok) throw new EngineError('source_provider_unavailable', 503);
   const data = JSON.parse((await bounded(response, 2 * 1024 * 1024)).toString('utf8'));
   if (!Array.isArray(data.streams) || data.streams.length > 500) throw new EngineError('invalid_source_inventory', 502);
-  return selectSources(data.streams, extra, trace);
+  return selectSources(data.streams, extra, trace, unlisted);
 }
 
 const ADDON_TIMEOUT_MS = 12000, MAX_ADDON_STREAMS = 1000;
@@ -105,7 +114,7 @@ const ADDON_TIMEOUT_MS = 12000, MAX_ADDON_STREAMS = 1000;
  * only loses its own entries. Streams that are ready-made links (debrid) have no torrent to read:
  * they are counted, never opened.
  */
-export async function addonSources(type: string, id: string, extra: Extra, addons: string[], json: AddonJson, trace: Trace = newTrace()): Promise<Source[]> {
+export async function addonSources(type: string, id: string, extra: Extra, addons: string[], json: AddonJson, trace: Trace = newTrace(), unlisted: Unlisted[] = []): Promise<Source[]> {
   validateSearch(type, id, extra);
   trace.provider = 'addons';
   const name = extra.filename?.normalize('NFC');
@@ -127,19 +136,42 @@ export async function addonSources(type: string, id: string, extra: Extra, addon
   }));
   trace.addons = answers.map(a => a.count);
   if (answers.every(a => a.count.outcome !== 'ok')) throw new EngineError('source_provider_unavailable', 503);
-  return selectSources(answers.flatMap(a => a.streams), extra, trace);
+  return selectSources(answers.flatMap(a => a.streams), extra, trace, unlisted);
 }
 /** Enough to open one exact file: torrent, position in it, and its name. */
 function indexed(stream: any): boolean {
   return /^[a-f\d]{40}$/i.test(stream?.infoHash || '') && Number.isSafeInteger(stream.fileIdx) && stream.fileIdx >= 0 && stream.fileIdx <= 4095 && typeof stream.behaviorHints?.filename === 'string';
 }
 
-function selectSources(streams: any[], extra: Extra, trace: Trace): Source[] {
+/** Words of a release name, for ordering only; the real file name decides. */
+const words = (text: string) => new Set(text.toLowerCase().replace(/\.mkv$/, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+/**
+ * The torrents most likely to hold the requested file, best first. Those known to have no seeds are
+ * left out: measured on the server, none of them delivered its file list.
+ */
+export function likelyUnlisted(unlisted: Unlisted[], extra: Extra): Unlisted[] {
+  const wanted = extra.filename === undefined ? undefined : words(extra.filename), size = extra.videoSize === undefined ? undefined : Number(extra.videoSize);
+  const score = (item: Unlisted) => {
+    const own = words(item.filename ?? item.title);
+    return (wanted?.size ? [...wanted].filter(word => own.has(word)).length / wanted.size : 0) + (size !== undefined && item.sizeHint && matchesSizeHint(size, item.sizeHint) ? 1 : 0);
+  };
+  const unique = new Map(unlisted.filter(item => item.seeders !== 0).map(item => [item.infoHash, item]));
+  return [...unique.values()].map(item => ({ item, score: score(item) })).sort((a, b) => b.score - a.score || (b.item.seeders ?? 0) - (a.item.seeders ?? 0)).map(x => x.item);
+}
+function seeders(title: string) { const match = title.match(/👤\s*(\d{1,7})/); return match ? Number(match[1]) : undefined; }
+
+function selectSources(streams: any[], extra: Extra, trace: Trace, unlisted: Unlisted[]): Source[] {
   trace.listed = streams.length;
   const matches = new Map<string, Source>(), sizes = new Map<string, string | undefined>(), bySize: Source[] = [];
   const size = extra.videoSize === undefined ? undefined : Number(extra.videoSize);
   for (const stream of streams) {
-    if (!indexed(stream)) continue;
+    if (!indexed(stream)) {
+      if (typeof stream?.infoHash === 'string' && /^[a-f\d]{40}$/i.test(stream.infoHash) && unlisted.length < 1000) {
+        const title = String(stream.title ?? stream.description ?? '').slice(0, 1024), printed = displayedSize(title), filename = stream.behaviorHints?.filename;
+        unlisted.push({ infoHash: stream.infoHash.toLowerCase(), title: title.split('\n')[0]!, seeders: seeders(title), ...(printed ? { sizeHint: printed.bytes } : {}), ...(mkvName(filename) ? { filename } : {}) });
+      }
+      continue;
+    }
     const hints = stream.behaviorHints;
     const printed = displayedSize(stream.title) ?? displayedSize(stream.description);
     const source: Source = { infoHash: stream.infoHash.toLowerCase(), fileIdx: stream.fileIdx, ...(printed ? { sizeHint: printed.bytes } : {}) };
@@ -241,6 +273,60 @@ export function createTorrentAdapter(options: Options) {
     }
     await options.pieceCache?.clear();
   }
+  /** File lists already read (or recently not delivered), so a repeated request costs nothing. */
+  const listings = new Map<string, Listing>();
+  function remember(infoHash: string, listing: Listing) {
+    listings.delete(infoHash); listings.set(infoHash, listing);
+    if (listings.size > MAX_LISTINGS) listings.delete(listings.keys().next().value!);
+  }
+  /** Reads a torrent's file list from the swarm without adding it to the engine or fetching any piece. */
+  async function listFiles(infoHash: string, until: number, signal: AbortSignal) {
+    const budget = until - Date.now();
+    const response = await backendResponse(`/torrents?is_url=true&list_only=true&timeout_ms=${Math.max(1, budget)}`, { method: 'POST', body: `magnet:?xt=urn:btih:${infoHash}`, signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, budget + 250))]) });
+    const data = JSON.parse((await bounded(await checked(response), 2 * 1024 * 1024)).toString('utf8')), details = data.details || data;
+    if (details.info_hash !== infoHash || !Array.isArray(details.files) || details.files.length > 4096) throw new EngineError('invalid_torrent_metadata', 502);
+    return (details.files as { name: unknown; length: unknown }[]).flatMap((file, index) => {
+      const name = typeof file?.name === 'string' && file.name.length <= 2048 ? file.name.split('/').pop()! : undefined;
+      return mkvName(name) && Number.isSafeInteger(file.length) && Number(file.length) > 0 ? [{ index, name: name.normalize('NFC'), length: Number(file.length) }] : [];
+    }).slice(0, 1000);
+  }
+  /**
+   * Asks the swarm, all at once and within one short budget, which files a few likely torrents hold,
+   * and applies the usual rules: the exact name (and size, when known), or the size with the hash
+   * still to be verified when the source is opened.
+   */
+  async function metadataSources(unlisted: Unlisted[], extra: Extra, trace: Trace, deadline: number): Promise<Source[]> {
+    const likely = likelyUnlisted(unlisted, extra);
+    if (!likely.length) return [];
+    const started = Date.now(), until = Math.min(deadline, started + METADATA_BUDGET_MS), picked = likely.slice(0, MAX_METADATA_LOOKUPS);
+    const metadata: MetadataSearch = trace.metadata = { eligible: likely.length, looked_up: picked.length, resolved: 0, cached: 0, timed_out: 0, matched: 0, ms: 0 };
+    const name = extra.filename?.normalize('NFC'), size = extra.videoSize === undefined ? undefined : Number(extra.videoSize);
+    const named: Source[] = [], sized: Source[] = [], enough = new AbortController();
+    await Promise.all(picked.map(async ({ infoHash }) => {
+      let files = listings.get(infoHash);
+      if (files && files.until > started) metadata.cached++;
+      else try {
+        files = { until: Date.now() + LISTING_TTL_MS, files: await listFiles(infoHash, until, enough.signal) };
+        metadata.resolved++; remember(infoHash, files);
+      } catch {
+        if (enough.signal.aborted) return;
+        metadata.timed_out++; remember(infoHash, { until: Date.now() + LISTING_RETRY_MS }); return;
+      }
+      for (const file of files.files ?? []) {
+        if (size !== undefined && file.length !== size) continue;
+        if (name !== undefined && file.name === name) named.push({ infoHash, fileIdx: file.index, sizeHint: file.length });
+        else if (hashVerifiable(extra)) sized.push({ infoHash, fileIdx: file.index, sizeHint: file.length, filename: file.name });
+      }
+      // Name and byte size agree: no need to wait for slower swarms.
+      if (size !== undefined && named.length) enough.abort();
+    }));
+    metadata.ms = Date.now() - started;
+    const matches = named.length ? named : sized;
+    metadata.matched = matches.length;
+    // The name alone cannot tell different encodes apart.
+    if (named.length > 1 && new Set(named.map(source => source.sizeHint)).size > 1) throw new EngineError('ambiguous_source', 409);
+    return matches.slice(0, MAX_HASH_CANDIDATES);
+  }
   async function retire() {
     if (!entry) return;
     if (active) throw new EngineError('torrent_busy', 429);
@@ -269,8 +355,24 @@ export function createTorrentAdapter(options: Options) {
       // A live, verified source is pinned until retirement. Discovery and extraction
       // of that exact request must not wait on the provider a second time.
       if (entry?.requestKey === key) { entry.touched = Date.now(); return inventory(); }
-      const found: Source[] = known ? [{ infoHash: known.infoHash, fileIdx: known.fileIdx, filename: known.filename }]
-        : addons.length ? await addonSources(type, id, extra, addons, addonJson, trace) : await provider(type, id, extra, fetcher, trace);
+      const unlisted: Unlisted[] = [];
+      let until = Infinity;
+      try {
+        const found: Source[] = known ? [{ infoHash: known.infoHash, fileIdx: known.fileIdx, filename: known.filename }]
+          : addons.length ? await addonSources(type, id, extra, addons, addonJson, trace, unlisted) : await provider(type, id, extra, fetcher, trace, unlisted);
+        until = Date.now() + 75000;
+        return await openOne(found, until);
+      } catch (error) {
+        // Nothing listed is the requested file: it may be in a torrent listed without its files.
+        if (known || hint.prefer || faulted || !(error instanceof EngineError) || !['exact_source_not_found', 'source_identity_mismatch', 'source_fingerprint_mismatch'].includes(error.code)) throw error;
+        until = Math.min(until, Date.now() + 75000);
+        const more = await metadataSources(unlisted.filter(item => !exclude.includes(item.infoHash)), extra, trace, until);
+        if (!more.length) throw exclude.length ? new EngineError('source_swarm_unavailable', 503) : error;
+        return await openOne(more, until);
+      }
+    })();
+    /** Opens the first source that is the requested file. */
+    async function openOne(found: Source[], until: number) {
       const sources = found.filter(s => !exclude.includes(s.infoHash)).sort((a, b) => Number(b.infoHash === hint.prefer) - Number(a.infoHash === hint.prefer));
       if (found.length && !sources.length) throw new EngineError('source_swarm_unavailable', 503);
       // Several sources: check the OpenSubtitles hash when the client sent one, otherwise
@@ -281,7 +383,6 @@ export function createTorrentAdapter(options: Options) {
       const verify = byHash || sources.length > 1 && hashVerifiable(extra);
       const bySize = sources.length > 1 && !verify;
       if (!sources.length || sources.length > MAX_HASH_CANDIDATES || bySize && sources.some(s => !s.sizeHint)) throw new EngineError('ambiguous_source', 409);
-      const until = Date.now() + 75000;
       /** The torrent's real file must carry the expected name and size; the trace keeps which one did not. */
       function compare(file: File | undefined, source: Source, trace: Trace): asserts file is File {
         const otherName = file?.name.normalize('NFC') !== (source.filename ?? extra.filename)?.normalize('NFC');
@@ -344,7 +445,7 @@ export function createTorrentAdapter(options: Options) {
         }
       }
       throw lastError || new EngineError('exact_source_not_found', 409);
-    })();
+    }
     resolving = task;
     resolvingKey = key;
     try { return await task; } finally { resolving = undefined; resolvingKey = undefined; }

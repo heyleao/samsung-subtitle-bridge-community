@@ -12,8 +12,9 @@ import type { AddonVault } from '../stream-addons.js';
 import { SafeError, type Config, type MediaFile, type SubtitleExtra, type SubtitleTrack } from '../types.js';
 
 /** viaAddons: found through an installation's own addons, so the default provider may not list it.
+ *  viaMetadata: the provider lists it without the file, so extraction opens it directly too.
  *  hints: display-only language/partial info per track number; never part of the caption ticket. */
-type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint>; viaAddons?: boolean };
+type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint>; viaAddons?: boolean; viaMetadata?: boolean };
 type SourceHint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: MediaFile };
 /** Failures the viewer can act on (pick another source, wait): shown as a one-line subtitle instead of an empty list. */
 export const NOTICES: Record<string, string> = {
@@ -208,7 +209,8 @@ export class HostedService {
           try { this.state.check(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); } catch { throw new SafeError('search_rate_limited'); }
           phase = 'resolve';
           const resolving = performance.now();
-          const searched = (search: SourceSearch) => this.rememberSearch(job, search);
+          let viaMetadata = false;
+          const searched = (search: SourceSearch) => { viaMetadata = !!search.metadata?.matched; this.rememberSearch(job, search); };
           let file: MediaFile;
           try { file = await this.operations.resolve(request, addons.length ? { addons } : undefined, searched); }
           catch (error) { this.state.consume(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); throw error; }
@@ -234,7 +236,7 @@ export class HostedService {
           this.state.record(user.id, 'discover', performance.now() - discovering);
           const hints: Record<string, TrackHint> = {};
           const tracks = discovered.map(({ hint, ...track }) => { if (hint && (hint.lang || hint.partial)) hints[track.number] = hint; return track; });
-          const result: Catalog = { file, tracks, request, ...(addons.length ? { viaAddons: true } : {}), ...(Object.keys(hints).length ? { hints } : {}) };
+          const result: Catalog = { file, tracks, request, ...(addons.length ? { viaAddons: true } : {}), ...(viaMetadata ? { viaMetadata: true } : {}), ...(Object.keys(hints).length ? { hints } : {}) };
           this.state.saveCatalog(key, result);
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
           // Without the client's hash, a source shared by several torrents was matched by exact name and size only.
@@ -315,7 +317,7 @@ export class HostedService {
         if (!stop) this.state.consume(user.id, 'extractions', 6, 3600000);
         const resolveSource = async () => {
           phase = 'resolve';
-          const file = await this.operations.resolve(request, { prefer: catalog.file.engine, ...(catalog.viaAddons ? { known: catalog.file } : {}) });
+          const file = await this.operations.resolve(request, { prefer: catalog.file.engine, ...(catalog.viaAddons || catalog.viaMetadata ? { known: catalog.file } : {}) });
           if (file.engine !== catalog.file.engine || file.index !== catalog.file.index || file.size !== catalog.file.size) throw new SafeError('source_identity_changed');
           return file;
         };

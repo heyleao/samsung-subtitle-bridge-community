@@ -40,6 +40,7 @@ The Community `compose.hosted.yaml` caps the service at 1 CPU, 1 GiB RAM and 96 
 - Complete caption cache: 256 MiB, 48-hour sliding retention; pieces: 2 GiB in a separately owned directory.
 - Overload is rejected with bounded failures and `Retry-After`, not unlimited parallel work. See the queue/state implementation for the exact status classification.
 
+- When no listed source is the requested file, the file lists of at most 4 torrents listed without one are read from the swarm, in parallel, within 4 seconds in all; nothing is downloaded or added to the engine. Lists are remembered for 6 hours, failures for 10 minutes.
 - Chosen stream addons are asked in parallel, 12 seconds and 4 MiB each; one that fails loses only its own entries.
 
 These are protective limits, not a guarantee of public-service capacity. Qualify new deployments with their own sources, networking and concurrency.
