@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { Engine } from '../engine.js';
-import { discoverTracks, extractTrack, type TrackHint } from '../extractor.js';
+import { discoverTracks, extractTrack, MAX_TEXT_TRACKS, type TrackHint } from '../extractor.js';
 import { subtitleLanguage, textLanguage } from '../languages.js';
 import { trackTicket } from '../identity.js';
 import { discardCompletedCheckpoint } from '../checkpoint.js';
 import { FairQueue } from './queue.js';
 import { hostedSrt } from './srt.js';
 import { HostedState, errorCode, type ErrorPhase, type Installation, type Metric } from './state.js';
+import { addSearch, type SourceSearch } from '../source-search.js';
 import { SafeError, type Config, type MediaFile, type SubtitleExtra, type SubtitleTrack } from '../types.js';
 
 /** hints: display-only language/partial info per track number; never part of the caption ticket. */
@@ -26,6 +27,7 @@ export const NOTICES: Record<string, string> = {
 function noticeCode(error: unknown): string | undefined {
   if (!(error instanceof SafeError) && !(error instanceof Error && error.name === 'TimeoutError')) return;
   const code = error instanceof SafeError ? error.code : 'timeout';
+  if (code === 'search_rate_limited') return 'rate_limited';
   if (code.startsWith('media_too_large') || code === 'media_piece_cache_budget') return 'media_too_large';
   if (['range_upstream_unavailable', 'truncated_partial_response', 'source_swarm_unavailable', 'timeout', 'extraction_timeout', 'torrent_initialization_timeout', 'source_verification_timeout', 'torrent_backend_unavailable', 'torrent_initialization_failed'].includes(code)) return 'slow_swarm';
   return code in NOTICES ? code : undefined;
@@ -36,6 +38,14 @@ function deadSwarm(error: unknown) {
 /** Service-wide budget for speculative preparation; never charged to an installation. */
 const PREPARE_OWNER = 'service:prepare';
 const PREPARE_PER_HOUR = 4;
+/** Uncached catalogs per installation; charged once a source was found. */
+const CATALOGS_PER_HOUR = 6;
+/** Searches that found no usable source have their own bound: they cost a lookup, not an extraction. */
+const FAILED_SEARCHES_PER_HOUR = 12;
+/** Entries listed to a viewer who chose languages; their languages rank first, so others are cut. */
+const MAX_LISTED_TRACKS = 32;
+/** For the request log only; never changes the answer. */
+export type RequestDiagnostics = { code?: string; tracks?: number; search?: SourceSearch };
 /** A shared job's failure is recorded once, by the phase that raised it, not again by merged waiters. */
 const recordedFailures = new WeakSet<object>();
 export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
@@ -44,7 +54,7 @@ export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
   return createHash('sha256').update(JSON.stringify(['verified-original-caption-v1', extra.filename.normalize('NFC'), extra.videoSize, extra.videoHash!.toLowerCase()])).digest('hex');
 }
 export type MediaRequest = { type: string; id: string; extra: SubtitleExtra };
-type Operations = { resolve: (request: MediaRequest, hint?: SourceHint) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void>; downloadedBytes?: () => Promise<number | null> };
+type Operations = { resolve: (request: MediaRequest, hint?: SourceHint, searched?: (search: SourceSearch) => void) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void>; downloadedBytes?: () => Promise<number | null> };
 export function requestKey(request: MediaRequest): string {
   const { type, id, extra } = request;
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new SafeError('unsupported_media_id');
@@ -89,7 +99,7 @@ export class HostedService {
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations) {
     if (config.engineMode !== 'torrent' || new URL(config.engineUrl).origin !== 'http://127.0.0.1:11470') throw new SafeError('independent_loopback_engine_required');
     this.engine = new Engine(config.engineUrl, fetch, 'torrent');
-    this.operations = operations || { resolve: (r, hint) => this.engine.resolve(r.extra, { type: r.type, id: r.id, ...hint }), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release(), downloadedBytes: () => this.engine.downloadedBytes() };
+    this.operations = operations || { resolve: (r, hint, searched) => this.engine.resolve(r.extra, { type: r.type, id: r.id, ...hint }, searched), discover: discoverTracks, extract: extractTrack, release: () => this.engine.release(), downloadedBytes: () => this.engine.downloadedBytes() };
     this.timer = setInterval(() => { void this.housekeep(); }, 60000); this.timer.unref();
   }
   async housekeep() {
@@ -108,13 +118,19 @@ export class HostedService {
     }
   }
   segmentRetryMs = 1000;
+  /** Search counts of recent uncached catalogs, so every request merged into one job can log them. */
+  private readonly searches = new Map<string, SourceSearch>();
+  private rememberSearch(key: string, search: SourceSearch) {
+    this.searches.set(key, addSearch(this.searches.get(key), search));
+    if (this.searches.size > 64) this.searches.delete(this.searches.keys().next().value!);
+  }
   private remember(key: string, request: MediaRequest) {
     this.requests.delete(key); this.requests.set(key, request);
     if (this.requests.size > 2000) this.requests.delete(this.requests.keys().next().value!);
   }
-  /** diag receives the failure code, for the request log only; it never changes the answer. */
-  async subtitles(user: Installation, request: MediaRequest, token: string, diag: { code?: string; tracks?: number } = {}) {
-    try { const result = await this.listing(user, request, token); diag.tracks = result.subtitles.length; return result; }
+  /** diag receives the failure code and search counts, for the request log only; it never changes the answer. */
+  async subtitles(user: Installation, request: MediaRequest, token: string, diag: RequestDiagnostics = {}) {
+    try { const result = await this.listing(user, request, token, diag); diag.tracks = result.subtitles.length; return result; }
     catch (error) {
       // Already recorded in telemetry by the phase that failed.
       diag.code = errorCode(error);
@@ -135,7 +151,7 @@ export class HostedService {
     const lang = user.languages.find(l => l !== 'all') || 'por';
     return { id: `ssb-notice-${code}`, lang, label: 'Hospedado: ' + NOTICES[code]!.split(' / ')[0], url: new URL(`/${token}/notice/${code}.srt`, this.config.publicBaseUrl).toString() };
   }
-  private async listing(user: Installation, request: MediaRequest, token: string) {
+  private async listing(user: Installation, request: MediaRequest, token: string, diag: RequestDiagnostics) {
     const received = performance.now();
     let key: string;
     try { key = requestKey(request); } catch (error) { this.fail(user, 'catalog_error', received, 'request', error); throw error; }
@@ -154,7 +170,7 @@ export class HostedService {
       if (seed?.kind === 'verified-original-caption-v1' && seed.videoHash === request.extra.videoHash!.toLowerCase() &&
           file && typeof file.filename === 'string' && file.filename.normalize('NFC') === request.extra.filename?.normalize('NFC') && String(file.size) === request.extra.videoSize &&
           /^[a-f0-9]{40}$/.test(file.engine) && Number.isInteger(file.index) && file.index >= 0 && file.index <= 4095 &&
-          Array.isArray(tracks) && tracks.length > 0 && tracks.length <= 32 && tracks.every(t => t && Number.isInteger(t.number) && t.number > 0 &&
+          Array.isArray(tracks) && tracks.length > 0 && tracks.length <= MAX_TEXT_TRACKS && tracks.every(t => t && Number.isInteger(t.number) && t.number > 0 &&
             ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codec) && /^[a-f0-9]{64}$/.test(t.fingerprint) && /^[a-z]{3}$/.test(t.lang) && typeof t.label === 'string' && t.label.length <= 200)) {
         catalog = seed.catalog; this.state.saveCatalog(key, catalog);
       }
@@ -167,6 +183,8 @@ export class HostedService {
     else {
       const submitted = performance.now();
       this.cancelPreparation();
+      // Requests merged into a running job report that job's search; anything older is stale.
+      if (!this.queue.has('catalog:' + key)) this.searches.delete(key);
       catalog = await this.queue.submit(user.id, 'catalog:' + key, async () => {
         let phase: ErrorPhase = 'limit';
         this.state.record(user.id, 'queue_wait', performance.now() - submitted);
@@ -176,10 +194,16 @@ export class HostedService {
         const identity = { hasVideoHash: !!request.extra.videoHash, hasVideoSize: !!request.extra.videoSize };
         this.lastCatalog = { status: 'resolving', ...identity };
         try {
-          this.state.consume(user.id, 'cold', 6, 3600000);
+          this.state.check(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
+          try { this.state.check(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); } catch { throw new SafeError('search_rate_limited'); }
           phase = 'resolve';
           const resolving = performance.now();
-          let file = await this.operations.resolve(request);
+          const searched = (search: SourceSearch) => this.rememberSearch(key, search);
+          let file: MediaFile;
+          try { file = await this.operations.resolve(request, undefined, searched); }
+          catch (error) { this.state.consume(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); throw error; }
+          // A source was found: from here on (index reads, swarm retries) the request counts, even if it fails.
+          this.state.consume(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
           this.state.record(user.id, 'resolve', performance.now() - resolving);
           this.lastCatalog = { status: 'discovering', ...identity }; phase = 'discover';
           const discovering = performance.now();
@@ -193,7 +217,7 @@ export class HostedService {
               excluded.push(file.engine); phase = 'resolve';
               this.state.record(user.id, 'source_retry');
               await this.releaseWhenIdle();
-              file = await this.operations.resolve(request, { exclude: excluded });
+              file = await this.operations.resolve(request, { exclude: excluded }, searched);
               phase = 'discover';
             }
           }
@@ -211,11 +235,12 @@ export class HostedService {
           this.lastCatalog = { status: 'failed', ...identity, error: error instanceof SafeError ? error.code : 'catalog_unavailable' };
           throw error;
         }
-      }).catch(error => { this.fail(user, 'catalog_error', submitted, 'queue', error); throw error; });
+      }).catch(error => { this.fail(user, 'catalog_error', submitted, 'queue', error); throw error; })
+        .finally(() => { diag.search = this.searches.get(key); });
     }
     const preferred = new Set(user.languages);
     const shown = catalog.tracks.map(track => ({ track, ...display(catalog!, track) }));
-    const tracks = preferred.has('all') ? shown : [...shown].sort((a, b) => rank(user.languages, a) - rank(user.languages, b));
+    const tracks = preferred.has('all') ? shown : [...shown].sort((a, b) => rank(user.languages, a) - rank(user.languages, b)).slice(0, MAX_LISTED_TRACKS);
     const subtitles = tracks.map(({ track, lang, label }) => {
       const caption = trackTicket(catalog!.file, track, this.config).key;
       this.state.grant(user.id, caption);

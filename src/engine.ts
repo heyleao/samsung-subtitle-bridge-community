@@ -2,6 +2,7 @@ import type { MediaFile, SubtitleExtra } from './types.js';
 import { SafeError } from './types.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sameTorrentTextFiles } from './sidecars.js';
+import { sourceSearch, type SourceSearch } from './source-search.js';
 
 export async function boundedBody(response: Response, limit: number): Promise<Uint8Array> {
   if (!response.body) throw new SafeError('empty_response');
@@ -94,7 +95,8 @@ export class Engine {
     })().finally(() => { this.loading = undefined; });
     return this.loading;
   }
-  async resolve(extra: SubtitleExtra, context?: { type: string; id: string; prefer?: string; exclude?: string[] }): Promise<MediaFile> {
+  async resolve(extra: SubtitleExtra, context?: { type: string; id: string; prefer?: string; exclude?: string[] }, searched?: (search: SourceSearch) => void): Promise<MediaFile> {
+    const report = (value: unknown) => { const search = sourceSearch(value); if (search) searched?.(search); };
     if (this.mode === 'torrent') {
       if (!context) throw new SafeError('media_context_required');
       const response = await this.fetcher(new URL('/resolve', this.url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(100000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: context.type, id: context.id, extra, ...(context.prefer ? { prefer: context.prefer } : {}), ...(context.exclude?.length ? { exclude: context.exclude } : {}) }) });
@@ -104,10 +106,13 @@ export class Engine {
         try {
           const body = JSON.parse(Buffer.from(await boundedBody(response, 1024)).toString('utf8'));
           if (known.has(body?.error)) code = body.error;
+          report(body?.search);
         } catch { /* Keep unexpected upstream diagnostics private. */ }
         throw new SafeError(code);
       }
-      this.inventory = { until: Date.now() + 500, value: parseFiles(JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8'))) };
+      const { search, ...inventory } = JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8'));
+      report(search);
+      this.inventory = { until: Date.now() + 500, value: parseFiles(inventory) };
     }
     const files = await this.files();
     let original: unknown;

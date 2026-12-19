@@ -49,13 +49,15 @@ test('catalog failures are attributed to the phase and code that raised them', a
 
 test('rate limits, invalid requests and queue rejections are no longer invisible', async () => {
   await withService({ resolve: async () => { throw new SafeError('exact_source_not_found'); }, discover: unused, extract: unused }, async (service, state, user) => {
-    for (let episode = 1; episode <= 7; episode++) {
+    for (let episode = 1; episode <= 13; episode++) {
       assert.match(await notice(service.subtitles(user.installation, { ...request, id: `tt1234567:1:${episode}` }, user.token)), /^ssb-notice-(exact_source_not_found|rate_limited)$/);
     }
     // Nothing extractable: an empty list, not a notice entry; still counted in telemetry.
     assert.deepEqual((await service.subtitles(user.installation, { ...request, extra: { filename: 'Episode 01.mp4' } }, user.token)).subtitles, []);
     const rows = errors(state);
-    assert.deepEqual(rows.find(r => r.code === 'rate_limited'), { metric: 'catalog_error', phase: 'limit', code: 'rate_limited', count: 1 });
+    // Failed searches are bounded at twelve per hour by their own limit, apart from the six catalogs.
+    assert.deepEqual(rows.find(r => r.phase === 'limit'), { metric: 'catalog_error', phase: 'limit', code: 'search_rate_limited', count: 1 });
+    assert.equal(rows.find(r => r.code === 'exact_source_not_found')!.count, 12);
     assert.deepEqual(rows.find(r => r.phase === 'request'), { metric: 'catalog_error', phase: 'request', code: 'exact_mkv_filename_required', count: 1 });
   });
   let release!: () => void; const gate = new Promise<void>(yes => { release = yes; });

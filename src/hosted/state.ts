@@ -136,6 +136,11 @@ export class HostedState {
     const row = this.db.prepare('SELECT count FROM usage WHERE owner=? AND bucket=?').get(owner, bucket)!;
     if (Number(row.count) > limit) throw new SafeError('rate_limited');
   }
+  /** Throws like consume() when the bucket is already spent, without charging it. */
+  check(owner: string, bucket: string, limit: number, durationMs: number): void {
+    const row = this.db.prepare('SELECT count FROM usage WHERE owner=? AND bucket=? AND window=?').get(owner, bucket, Math.floor(this.now() / durationMs));
+    if (Number(row?.count ?? 0) >= limit) throw new SafeError('rate_limited');
+  }
   grant(owner: string, key: string) {
     this.db.prepare('INSERT INTO grants VALUES(?,?,?) ON CONFLICT(owner,key) DO UPDATE SET touched=excluded.touched').run(owner, key, this.now());
     this.db.prepare('DELETE FROM grants WHERE owner=? AND key NOT IN (SELECT key FROM grants WHERE owner=? ORDER BY touched DESC LIMIT 500)').run(owner, owner);
