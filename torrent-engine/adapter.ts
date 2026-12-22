@@ -15,12 +15,12 @@ type Hint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: Kn
 export type Unlisted = { infoHash: string; title: string; seeders?: number; sizeHint?: number; filename?: string };
 type Listing = { until: number; files?: { index: number; name: string; length: number }[] };
 /** Counts for the request log (see src/source-search.ts); never names, hashes or sizes. */
-export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; metadata?: MetadataSearch; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number } };
+export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; metadata?: MetadataSearch; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number }; oversized?: number; silent?: number };
 export function newTrace(): Trace { return { listed: 0, named: 0, candidates: 0, tested: 0, mismatch: { name: 0, size: 0, hash: 0 } }; }
 type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
 type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; addonJson?: AddonJson; fetcher?: typeof fetch; port?: number;
-  maxMediaBytes?: number; segmentBytes?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
+  maxMediaBytes?: number; segmentBytes?: number; metadataTimeoutMs?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
 const MAX_RANGE = 8 * 1024 * 1024;
 // Per torrent entry; a segmented extraction starts a fresh entry for each segment.
 const MAX_BYTES = 128 * 1024 * 1024;
@@ -85,6 +85,11 @@ export function validateExtra(extra: Extra): void {
 function hashVerifiable(extra: Extra) { return !!extra && /^[a-f\d]{16}$/i.test(extra.videoHash || '') && /^\d{1,12}$/.test(extra.videoSize || '') && Number(extra.videoSize) >= 131072; }
 /** At most 4 candidates are fingerprinted, one torrent at a time (head and tail 64 KiB each). */
 const MAX_HASH_CANDIDATES = 4;
+/**
+ * A printed size this far above the limit cannot be a file under it, whichever unit it was printed in:
+ * opening the torrent would only find that out after the swarm sends its file list.
+ */
+export function clearlyOversized(sizeHint: number | undefined, limit: number) { return sizeHint !== undefined && sizeHint * 1000 ** 3 / 1024 ** 3 * 0.97 > limit; }
 /**
  * Torrents listed without file details: measured on the server, 11 of the 14 that answered did so
  * within 3 s, and the TV gives up on a list after about 9 s.
@@ -373,6 +378,13 @@ export function createTorrentAdapter(options: Options) {
     })();
     /** Opens the first source that is the requested file. */
     async function openOne(found: Source[], until: number) {
+      const limit = options.maxMediaBytes ?? 504 * 1024 ** 2;
+      // A chosen source is reopened as it is; otherwise sources printed far over the limit are not opened.
+      const oversized = known ? [] : found.filter(s => !exclude.includes(s.infoHash) && clearlyOversized(s.sizeHint, limit));
+      if (oversized.length) trace.oversized = (trace.oversized ?? 0) + oversized.length;
+      const fitting = found.filter(s => !oversized.includes(s));
+      if (oversized.length && !fitting.some(s => !exclude.includes(s.infoHash))) throw new EngineError(mediaTooLargeCode(Math.min(...oversized.map(s => s.sizeHint!))), 413);
+      found = fitting;
       const sources = found.filter(s => !exclude.includes(s.infoHash)).sort((a, b) => Number(b.infoHash === hint.prefer) - Number(a.infoHash === hint.prefer));
       if (found.length && !sources.length) throw new EngineError('source_swarm_unavailable', 503);
       // Several sources: check the OpenSubtitles hash when the client sent one, otherwise
@@ -411,11 +423,14 @@ export function createTorrentAdapter(options: Options) {
         // selection is cleared, so large files cannot race into background downloads.
         const remaining = until - Date.now();
         if (remaining <= 1000) throw new EngineError('source_verification_timeout', 503);
-        const metadataTimeout = Math.min(60000, remaining - 1000);
+        const metadataTimeout = Math.min(options.metadataTimeoutMs ?? 60000, remaining - 1000);
         let addSettled = false;
         try {
+          const asked = Date.now();
           const added = await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${metadataTimeout}`, { method: 'POST', body: `magnet:?xt=urn:btih:${source.infoHash}` }, metadataTimeout + 1000);
           addSettled = true;
+          // The engine answers an error once its metadata wait is over: no peer sent the file list, the engine itself is fine.
+          if (!added.ok && Date.now() - asked >= metadataTimeout - 1000) { await added.body?.cancel(); trace.silent = (trace.silent ?? 0) + 1; throw new EngineError('source_swarm_unavailable', 503); }
           const data = JSON.parse((await bounded(await checked(added), 2 * 1024 * 1024)).toString('utf8'));
           await waitForState(source.infoHash, 'paused', until);
           await json(`/torrents/${source.infoHash}/update_only_files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ only_files: [] }) });
@@ -440,7 +455,7 @@ export function createTorrentAdapter(options: Options) {
         } catch (error) {
           await discard(source.infoHash, addSettled).catch(() => { faulted = true; });
           lastError = error;
-          const retryable = error instanceof EngineError && ['source_identity_mismatch', 'source_fingerprint_mismatch', 'torrent_backend_unavailable', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget'].includes(error.code) || error instanceof Error && ['TimeoutError', 'TypeError'].includes(error.name);
+          const retryable = error instanceof EngineError && ['source_swarm_unavailable', 'source_identity_mismatch', 'source_fingerprint_mismatch', 'torrent_backend_unavailable', 'torrent_initialization_failed', 'torrent_initialization_timeout', 'media_piece_cache_budget', 'media_too_large_le3g', 'media_too_large_le6g', 'media_too_large_le12g', 'media_too_large_gt12g', 'torrent_metadata_budget'].includes(error.code) || error instanceof Error && ['TimeoutError', 'TypeError'].includes(error.name);
           if (sources.length < 2 || faulted || !retryable || Date.now() >= until) throw error;
         }
       }
