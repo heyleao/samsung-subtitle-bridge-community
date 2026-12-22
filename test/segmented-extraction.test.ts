@@ -61,10 +61,10 @@ test('a segment that validates no new block fails instead of looping', async () 
 });
 
 test('segmenting is bounded and needs a way to drop the cached pieces', async () => {
-  const many = Array.from({ length: 12 }, (_, i) => segmentFull(i * 10, i * 10 + 10));
+  const many = Array.from({ length: 16 }, (_, i) => segmentFull(i * 10, i * 10 + 10));
   const bounded = await run(many, async () => {});
   assert.ok('error' in bounded.outcome && (bounded.outcome.error as SafeError).code === 'segment_limit');
-  assert.equal(bounded.calls.extract, 8);
+  assert.equal(bounded.calls.extract, 12);
   const noRelease = await run([segmentFull(0, 300)]);
   assert.ok('error' in noRelease.outcome && (noRelease.outcome.error as SafeError).code === 'segment_limit');
 });

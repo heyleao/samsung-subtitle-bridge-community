@@ -19,7 +19,7 @@ const downloadMiBps = bounded('SSB_DOWNLOAD_MIBPS', diskCache ? 24 : 4, 1, 64);
 const peerLimit = bounded('SSB_PEER_LIMIT', 48, 8, 96);
 // Files larger than the 2 GiB piece cache are extracted in segments: each segment stops
 // at 1.5 GiB of cached pieces, the torrent is retired and the checkpoint resumes.
-const maxMediaGiB = bounded('SSB_MAX_MEDIA_GIB', 8, 1, 32);
+const maxMediaGiB = bounded('SSB_MAX_MEDIA_GIB', 12, 1, 32);
 const discovery: string[] = ['--disable-trackers'];
 if (process.env.SSB_PUBLIC_TRACKER === 'opentrackr') {
   try {
