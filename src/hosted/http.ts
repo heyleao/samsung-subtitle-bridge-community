@@ -82,7 +82,7 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
         const id = decodeURIComponent(subtitles[2]!);
         try { return send(200, await service.subtitles(user, { type: subtitles[1]!, id, extra }, match[1]!, diag)); }
         catch (error) { diag.code = errorCode(error); throw error; }
-        finally { requestLog({ route: 'subtitles', id, has: { filename: extra.filename !== undefined, size: extra.videoSize !== undefined, hash: extra.videoHash !== undefined }, ext: fileKind(extra.filename), tracks: diag.tracks, search: diag.search, outcome: diag.code ?? 'ok', ms: performance.now() - started }); }
+        finally { requestLog({ route: 'subtitles', id, has: { filename: extra.filename !== undefined, size: extra.videoSize !== undefined, hash: extra.videoHash !== undefined }, ext: fileKind(extra.filename), tracks: diag.tracks, gap: diag.gap, search: diag.search, outcome: diag.code ?? 'ok', ms: performance.now() - started }); }
       }
       const notice = match[2]!.match(/^notice\/([a-z_]{1,40})\.srt$/);
       if (notice) {

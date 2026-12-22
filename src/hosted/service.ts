@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Engine } from '../engine.js';
-import { discoverTracks, extractTrack, MAX_TEXT_TRACKS, type TrackHint } from '../extractor.js';
+import { discoverTracks, extractTrack, MAX_TEXT_TRACKS, type EmptyReason, type TrackHint } from '../extractor.js';
 import { subtitleLanguage, textLanguage } from '../languages.js';
 import { trackTicket } from '../identity.js';
 import { discardCompletedCheckpoint } from '../checkpoint.js';
@@ -14,7 +14,12 @@ import { SafeError, type Config, type MediaFile, type SubtitleExtra, type Subtit
 /** viaAddons: found through an installation's own addons, so the default provider may not list it.
  *  viaMetadata: the provider lists it without the file, so extraction opens it directly too.
  *  hints: display-only language/partial info per track number; never part of the caption ticket. */
-type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint>; viaAddons?: boolean; viaMetadata?: boolean };
+/** empty: why nothing is listed; until: when a result that may change (an unindexed file) stops being reused. */
+type Catalog = { file: MediaFile; tracks: SubtitleTrack[]; request?: MediaRequest; hints?: Record<string, TrackHint>; viaAddons?: boolean; viaMetadata?: boolean; empty?: EmptyReason; until?: number };
+/** An MKV without an index is not read again for a few hours: another release may be published under the same name. */
+const UNINDEXED_RETRY_MS = 6 * 3600000;
+/** Why a listing has nothing in the installation's languages; empty_unclassified for results stored before the reason was. */
+export type ListingGap = EmptyReason | 'no_user_language' | 'empty_unclassified';
 type SourceHint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: MediaFile };
 /** Failures the viewer can act on (pick another source, wait): shown as a one-line subtitle instead of an empty list. */
 export const NOTICES: Record<string, string> = {
@@ -48,7 +53,7 @@ const FAILED_SEARCHES_PER_HOUR = 12;
 /** Entries listed to a viewer who chose languages; their languages rank first, so others are cut. */
 const MAX_LISTED_TRACKS = 32;
 /** For the request log only; never changes the answer. */
-export type RequestDiagnostics = { code?: string; tracks?: number; search?: SourceSearch };
+export type RequestDiagnostics = { code?: string; tracks?: number; search?: SourceSearch; gap?: ListingGap };
 /** A shared job's failure is recorded once, by the phase that raised it, not again by merged waiters. */
 const recordedFailures = new WeakSet<object>();
 export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
@@ -169,7 +174,7 @@ export class HostedService {
       ...(request.extra.videoHash === undefined ? {} : { videoHash: request.extra.videoHash }),
     } };
     this.remember(key, request);
-    let catalog = this.state.catalog<Catalog>(key);
+    let catalog = this.fresh(this.state.catalog<Catalog>(key));
     // Only the private verified-cache importer writes this namespace; public requests never seed it.
     if (!catalog) {
       const alias = verifiedCacheAlias(request.extra);
@@ -199,7 +204,7 @@ export class HostedService {
       catalog = await this.queue.submit(user.id, job, async () => {
         let phase: ErrorPhase = 'limit';
         this.state.record(user.id, 'queue_wait', performance.now() - submitted);
-        const cached = this.state.catalog<Catalog>(key);
+        const cached = this.fresh(this.state.catalog<Catalog>(key));
         if (cached) return cached;
         const started = performance.now();
         const identity = { hasVideoHash: !!request.extra.videoHash, hasVideoSize: !!request.extra.videoSize };
@@ -225,6 +230,7 @@ export class HostedService {
           for (;;) {
             try { discovered = await this.operations.discover(file, this.config); break; }
             catch (error) {
+              if (error instanceof SafeError && error.code === 'indexed_subtitles_required') { discovered = Object.assign([], { empty: 'unindexed' as const }); break; }
               if (!deadSwarm(error) || excluded.length >= 2 || !this.operations.release) throw error;
               excluded.push(file.engine); phase = 'resolve';
               this.state.record(user.id, 'source_retry');
@@ -236,8 +242,12 @@ export class HostedService {
           this.state.record(user.id, 'discover', performance.now() - discovering);
           const hints: Record<string, TrackHint> = {};
           const tracks = discovered.map(({ hint, ...track }) => { if (hint && (hint.lang || hint.partial)) hints[track.number] = hint; return track; });
-          const result: Catalog = { file, tracks, request, ...(addons.length ? { viaAddons: true } : {}), ...(viaMetadata ? { viaMetadata: true } : {}), ...(Object.keys(hints).length ? { hints } : {}) };
+          const empty = tracks.length ? undefined : discovered.empty ?? 'no_subtitles';
+          const result: Catalog = { file, tracks, request, ...(addons.length ? { viaAddons: true } : {}), ...(viaMetadata ? { viaMetadata: true } : {}), ...(Object.keys(hints).length ? { hints } : {}),
+            ...(empty ? { empty } : {}), ...(empty === 'unindexed' ? { until: this.state.now() + UNINDEXED_RETRY_MS } : {}) };
           this.state.saveCatalog(key, result);
+          // Nothing will be extracted from this file: drop the torrent now instead of after ten idle minutes.
+          if (empty) await this.operations.release?.().catch(() => { this.metrics.cleanupErrors++; });
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
           // Without the client's hash, a source shared by several torrents was matched by exact name and size only.
           if (!request.extra.videoHash) this.state.record(user.id, 'catalog_without_hash');
@@ -259,9 +269,13 @@ export class HostedService {
       return { id: `ssb-${lang}-${caption}`, lang, label: 'Hospedado: ' + label + ' - Completa', url: new URL(`/${token}/subtitle/${key}/${caption}.srt`, this.config.publicBaseUrl).toString() };
     });
     // No track in the viewer's language: list nothing extra. A notice entry looked like a broken subtitle on the TV.
+    if (!catalog.tracks.length) diag.gap = catalog.empty ?? 'empty_unclassified';
+    else if (!preferred.has('all') && !shown.some(item => preferred.has(item.lang))) diag.gap = 'no_user_language';
     this.schedulePreparation(user, key, catalog);
     return { subtitles, cacheMaxAge: 0 };
   }
+  /** A stored result, unless it was kept only for a while and that time is over. */
+  private fresh(catalog: Catalog | undefined) { return catalog?.until !== undefined && catalog.until <= this.state.now() ? undefined : catalog; }
   /** The installation's first language with a complete (not forced/signs) track; Brazilian first for Portuguese. */
   private preferredTrack(user: Installation, catalog: Catalog): SubtitleTrack | undefined {
     if (user.languages.includes('all')) return;

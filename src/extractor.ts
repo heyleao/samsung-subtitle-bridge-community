@@ -20,6 +20,12 @@ export const MAX_GROUP_REQUEUES = 4;
 
 export type TrackHint = { lang?: string; partial?: boolean };
 export type DiscoveredTrack = SubtitleTrack & { hint?: TrackHint };
+/**
+ * Why a file lists nothing: no subtitle track at all, only image subtitles (PGS, VobSub, DVB),
+ * or text tracks without the index needed to read them directly.
+ */
+export type EmptyReason = 'no_subtitles' | 'image_only' | 'unindexed';
+export type Discovery = DiscoveredTrack[] & { empty?: EmptyReason };
 
 type ExtractionResult = { text: string; track: { number: number; language: string }; reads: { bytes: number; requests: number }; elapsedMs: number; resumedEntries: number; requeued?: number; cues: number; checkpointKey?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean };
 
@@ -69,10 +75,13 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   const segment = await parseSegment(reader);
   const trackEntry = segment.seekEntries.find(e => e.id === 0x1654ae6b);
   const cueEntry = segment.seekEntries.find(e => e.id === 0x1c53bb6b);
-  if (!trackEntry || !cueEntry) throw new SafeError('indexed_subtitles_required');
-  const tracks = (await parseTracks(reader, segment.segmentDataOffset, trackEntry.position))
-    .filter(t => ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codecId));
+  if (!trackEntry) throw new SafeError('indexed_subtitles_required');
+  const subtitleTracks = await parseTracks(reader, segment.segmentDataOffset, trackEntry.position);
+  const tracks = subtitleTracks.filter(t => ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codecId));
   if (tracks.length > MAX_TEXT_TRACKS || new Set(tracks.map(t => t.trackNumber)).size !== tracks.length) throw new SafeError('subtitle_track_budget');
+  // Nothing to extract: the index near the end of the file is not read, so no more pieces are fetched.
+  if (!tracks.length) return { url, range, reader, segment, tracks, allCues: [], descriptors: [] as DiscoveredTrack[], empty: (subtitleTracks.length ? 'image_only' : 'no_subtitles') as EmptyReason };
+  if (!cueEntry) throw new SafeError('indexed_subtitles_required');
   const allCues = await parseCues(reader, segment.segmentDataOffset, cueEntry.position);
   const descriptors: DiscoveredTrack[] = [];
   for (const track of tracks) {
@@ -88,12 +97,12 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
       // Display-only hints; the caption identity (ticket) never includes them.
       hint: { ...(language.code === 'und' && nameLanguage(track.trackName) ? { lang: nameLanguage(track.trackName) } : {}), ...(partialTrack(track.trackName) ? { partial: true } : {}) } });
   }
-  return { url, range, reader, segment, tracks, allCues, descriptors };
+  return { url, range, reader, segment, tracks, allCues, descriptors, empty: (descriptors.length ? undefined : 'unindexed') as EmptyReason | undefined };
 }
 
-export async function discoverTracks(file: MediaFile, config: Config): Promise<DiscoveredTrack[]> {
+export async function discoverTracks(file: MediaFile, config: Config): Promise<Discovery> {
   const result = await openIndex(file, config, AbortSignal.timeout(config.engineMode === 'torrent' ? 90000 : 20000));
-  return result.descriptors;
+  return result.empty ? Object.assign([] as DiscoveredTrack[], { empty: result.empty }) : result.descriptors;
 }
 
 export async function extractPortuguese(file: MediaFile, config: Config, progress?: (completed: number, total: number) => void) {
