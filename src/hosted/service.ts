@@ -48,10 +48,12 @@ type Operations = { resolve: (request: MediaRequest, hint?: SourceHint) => Promi
 export function requestKey(request: MediaRequest): string {
   const { type, id, extra } = request;
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new SafeError('unsupported_media_id');
-  if (typeof extra.filename !== 'string' || !extra.filename.toLowerCase().endsWith('.mkv') || extra.filename.length > 1024 || /[\x00-\x1f]/.test(extra.filename)) throw new SafeError('exact_mkv_filename_required');
+  // No filename: the client's OpenSubtitles hash and size identify the file instead (the engine verifies them).
+  const byHash = extra.filename === undefined && /^\d{1,12}$/.test(extra.videoSize || '') && Number(extra.videoSize) >= 131072 && /^[a-f\d]{16}$/i.test(extra.videoHash || '');
+  if (!byHash && (typeof extra.filename !== 'string' || !extra.filename.toLowerCase().endsWith('.mkv') || extra.filename.length > 1024 || /[\x00-\x1f]/.test(extra.filename))) throw new SafeError('exact_mkv_filename_required');
   if (extra.videoSize !== undefined && (!/^\d{1,12}$/.test(extra.videoSize) || Number(extra.videoSize) < 1 || Number(extra.videoSize) > 32 * 1024 ** 3)) throw new SafeError('invalid_video_size');
   if (extra.videoHash !== undefined && !/^[a-f\d]{16}$/i.test(extra.videoHash)) throw new SafeError('invalid_video_hash');
-  return createHash('sha256').update(JSON.stringify([type, id, extra.filename.normalize('NFC'), extra.videoSize || null, extra.videoHash?.toLowerCase() || null])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([type, id, extra.filename?.normalize('NFC') ?? null, extra.videoSize || null, extra.videoHash?.toLowerCase() || null])).digest('hex');
 }
 
 /** A 1.5 GiB segment each: enough for 8 GiB files with headroom for re-downloaded edge pieces. */
@@ -110,14 +112,24 @@ export class HostedService {
     this.requests.delete(key); this.requests.set(key, request);
     if (this.requests.size > 2000) this.requests.delete(this.requests.keys().next().value!);
   }
-  async subtitles(user: Installation, request: MediaRequest, token: string) {
-    try { return await this.listing(user, request, token); }
+  /** diag receives the failure code, for the request log only; it never changes the answer. */
+  async subtitles(user: Installation, request: MediaRequest, token: string, diag: { code?: string; tracks?: number } = {}) {
+    try { const result = await this.listing(user, request, token); diag.tracks = result.subtitles.length; return result; }
     catch (error) {
       // Already recorded in telemetry by the phase that failed.
+      diag.code = errorCode(error);
+      // Not an MKV, or no name and no hash to find it by: nothing to extract, so nothing to list.
+      if (error instanceof SafeError && error.code === 'exact_mkv_filename_required') { diag.tracks = 0; return { subtitles: [], cacheMaxAge: 0 }; }
       const code = noticeCode(error);
       if (!code) throw error;
+      diag.tracks = 0;
       return { subtitles: [this.notice(user, token, code)], cacheMaxAge: 0 };
     }
+  }
+  /** The media id (e.g. tt1234567:1:2) of a catalog, for the request log; never names or hashes. */
+  mediaId(catalogKey: string): string | undefined {
+    try { const id = this.state.catalog<Catalog>(catalogKey)?.request?.id; return typeof id === 'string' && /^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id) ? id : undefined; }
+    catch { return; }
   }
   private notice(user: Installation, token: string, code: string) {
     const lang = user.languages.find(l => l !== 'all') || 'por';
@@ -128,7 +140,7 @@ export class HostedService {
     let key: string;
     try { key = requestKey(request); } catch (error) { this.fail(user, 'catalog_error', received, 'request', error); throw error; }
     request = { type: request.type, id: request.id, extra: {
-      filename: request.extra.filename,
+      ...(request.extra.filename === undefined ? {} : { filename: request.extra.filename }),
       ...(request.extra.videoSize === undefined ? {} : { videoSize: request.extra.videoSize }),
       ...(request.extra.videoHash === undefined ? {} : { videoHash: request.extra.videoHash }),
     } };
@@ -140,7 +152,7 @@ export class HostedService {
       const seed = alias ? this.state.catalog<{ kind: string; videoHash: string; catalog: Catalog }>(alias) : undefined;
       const file = seed?.catalog?.file, tracks = seed?.catalog?.tracks;
       if (seed?.kind === 'verified-original-caption-v1' && seed.videoHash === request.extra.videoHash!.toLowerCase() &&
-          file && typeof file.filename === 'string' && file.filename.normalize('NFC') === request.extra.filename!.normalize('NFC') && String(file.size) === request.extra.videoSize &&
+          file && typeof file.filename === 'string' && file.filename.normalize('NFC') === request.extra.filename?.normalize('NFC') && String(file.size) === request.extra.videoSize &&
           /^[a-f0-9]{40}$/.test(file.engine) && Number.isInteger(file.index) && file.index >= 0 && file.index <= 4095 &&
           Array.isArray(tracks) && tracks.length > 0 && tracks.length <= 32 && tracks.every(t => t && Number.isInteger(t.number) && t.number > 0 &&
             ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codec) && /^[a-f0-9]{64}$/.test(t.fingerprint) && /^[a-z]{3}$/.test(t.lang) && typeof t.label === 'string' && t.label.length <= 200)) {
@@ -335,6 +347,24 @@ export class HostedService {
     if (!track) throw new SafeError('caption_not_authorized');
     return this.prepare(user, catalogKey, catalog, track);
   }
+  /**
+   * The TV gives up on a subtitle request after ~9 s. When the complete caption is not ready by
+   * previewAfterMs, answer with the progressive preview (the start of the track) if one exists;
+   * the full extraction keeps running in the shared job and later requests get the complete file.
+   */
+  async deliver(user: Installation, catalogKey: string, key: string, previewAfterMs = this.previewAfterMs): Promise<{ text: string; partial: boolean } | null> {
+    const full = this.caption(user, catalogKey, key);
+    if (!(previewAfterMs > 0)) { const text = await full; return text === null ? null : { text, partial: false }; }
+    full.catch(() => { /* Observed by the shared job; a preview answer must not leave it unhandled. */ });
+    let timer: NodeJS.Timeout | undefined;
+    const early = await Promise.race([full.then(text => ({ text })), new Promise<null>(yes => { timer = setTimeout(() => yes(null), previewAfterMs); timer.unref(); })]).finally(() => clearTimeout(timer));
+    if (early) return early.text === null ? null : { text: early.text, partial: false };
+    const preview = await this.state.read(key, 'preview').catch(() => null);
+    if (preview !== null) { this.state.record(user.id, 'delivery_preview'); return { text: preview, partial: true }; }
+    const text = await full;
+    return text === null ? null : { text, partial: false };
+  }
+  previewAfterMs = 7000;
   status() { return { queue: this.queue.status, cache: this.state.stats(), lastJob: this.lastJob, lastCatalog: this.lastCatalog, telemetry: this.state.telemetry(), ...this.metrics }; }
   private closing = false;
   async close() { this.closing = true; this.cancelPreparation(); clearInterval(this.timer); await this.queue.close(); await this.housekeep(); this.state.close(); }

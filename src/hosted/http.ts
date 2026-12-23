@@ -4,6 +4,8 @@ import { HostedService, NOTICES } from './service.js';
 import { SafeError } from '../types.js';
 import { sendSubtitleResponse } from '../subtitle-response.js';
 import { PublicRegistration, registrationPage, registrationScript, registrationPrivacy } from './registration.js';
+import { errorCode } from './state.js';
+import { fileKind, requestLog } from './request-log.js';
 
 const manifest = {
   id: 'org.covil.samsung-subtitle-bridge.hosted', version: '0.4.0', name: 'Hospedado - Samsung Subtitle Bridge',
@@ -70,7 +72,11 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
         if ([...params.keys()].some(k => !['filename', 'videoSize', 'videoHash'].includes(k))) throw new SafeError('unsupported_extra');
         const extra: Record<string, string> = {};
         for (const [k, v] of params) { if (k in extra) throw new SafeError('duplicate_extra'); extra[k] = v; }
-        return send(200, await service.subtitles(user, { type: subtitles[1]!, id: decodeURIComponent(subtitles[2]!), extra }, match[1]!));
+        const started = performance.now(), diag: { code?: string; tracks?: number } = {};
+        const id = decodeURIComponent(subtitles[2]!);
+        try { return send(200, await service.subtitles(user, { type: subtitles[1]!, id, extra }, match[1]!, diag)); }
+        catch (error) { diag.code = errorCode(error); throw error; }
+        finally { requestLog({ route: 'subtitles', id, has: { filename: extra.filename !== undefined, size: extra.videoSize !== undefined, hash: extra.videoHash !== undefined }, ext: fileKind(extra.filename), tracks: diag.tracks, outcome: diag.code ?? 'ok', ms: performance.now() - started }); }
       }
       const notice = match[2]!.match(/^notice\/([a-z_]{1,40})\.srt$/);
       if (notice) {
@@ -84,11 +90,17 @@ export function hostedHttp(service: HostedService, inviteKey: string, registrati
       if (caption) {
         if (!service.state.permitted(user.id, caption[2]!)) return send(403, { error: 'caption_not_authorized' });
         const started = performance.now();
+        let partial = false, code: string | undefined;
         const result = await sendSubtitleResponse(request, response, {
-          wait: () => service.caption(user, caption[1]!, caption[2]!), maxWaitMs: 390000,
-          onDownload: () => service.state.record(user.id, 'delivery_complete', performance.now() - started),
+          wait: async () => {
+            try { const answer = await service.deliver(user, caption[1]!, caption[2]!); partial = !!answer?.partial; return answer?.text ?? null; }
+            catch (error) { code = errorCode(error); throw error; }
+          },
+          maxWaitMs: 390000,
+          onDownload: () => { if (!partial) service.state.record(user.id, 'delivery_complete', performance.now() - started); },
         });
         if (request.method === 'GET' && result !== 'sent') service.state.record(user.id, 'delivery_error', performance.now() - started, { phase: 'deliver', code: result });
+        if (request.method === 'GET') requestLog({ route: 'caption', id: service.mediaId(caption[1]!), outcome: result === 'sent' ? (partial ? 'preview' : 'ok') : code ?? result, ms: performance.now() - started });
         return;
       }
       return send(404, { error: 'not_found' });

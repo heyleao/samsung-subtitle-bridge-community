@@ -52,7 +52,8 @@ test('rate limits, invalid requests and queue rejections are no longer invisible
     for (let episode = 1; episode <= 7; episode++) {
       assert.match(await notice(service.subtitles(user.installation, { ...request, id: `tt1234567:1:${episode}` }, user.token)), /^ssb-notice-(exact_source_not_found|rate_limited)$/);
     }
-    assert.equal(await notice(service.subtitles(user.installation, { ...request, extra: { filename: 'Episode 01.mp4' } }, user.token)), 'ssb-notice-exact_mkv_filename_required');
+    // Nothing extractable: an empty list, not a notice entry; still counted in telemetry.
+    assert.deepEqual((await service.subtitles(user.installation, { ...request, extra: { filename: 'Episode 01.mp4' } }, user.token)).subtitles, []);
     const rows = errors(state);
     assert.deepEqual(rows.find(r => r.code === 'rate_limited'), { metric: 'catalog_error', phase: 'limit', code: 'rate_limited', count: 1 });
     assert.deepEqual(rows.find(r => r.phase === 'request'), { metric: 'catalog_error', phase: 'request', code: 'exact_mkv_filename_required', count: 1 });
