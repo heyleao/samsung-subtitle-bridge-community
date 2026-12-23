@@ -74,8 +74,8 @@ export function requestKey(request: MediaRequest): string {
   return createHash('sha256').update(JSON.stringify([type, id, extra.filename?.normalize('NFC') ?? null, extra.videoSize || null, extra.videoHash?.toLowerCase() || null])).digest('hex');
 }
 
-/** A 1.5 GiB segment each: enough for 8 GiB files with headroom for re-downloaded edge pieces. */
-const MAX_SEGMENTS = 8;
+/** A 1.5 GiB segment each: enough for 12 GiB files with headroom for re-downloaded edge pieces. */
+const MAX_SEGMENTS = 12;
 
 /**
  * List order: the installation's main (first) language always comes first, Brazilian before
