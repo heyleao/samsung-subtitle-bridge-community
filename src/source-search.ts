@@ -17,7 +17,11 @@ export type SourceSearch = {
   /** Opened torrents whose file differed from the request, by what differed. */
   mismatch: { name: number; size: number; hash: number };
   addons?: AddonSearch[];
+  /** Sources listed without file details whose file list was read from the swarm; absent when none was. */
+  metadata?: MetadataSearch;
 };
+/** eligible: listed without file details and not known to lack seeds; looked up: asked now or cached; matched: files that fit the request. */
+export type MetadataSearch = { eligible: number; looked_up: number; resolved: number; cached: number; timed_out: number; matched: number; ms: number };
 const PROVIDERS = ['torrentio', 'addons'], OUTCOMES = ['ok', 'timeout', 'unavailable', 'invalid'];
 /** Public addons worth telling apart; any other host could identify its owner. */
 const HOSTS = ['torrentio.strem.fun', 'mediafusion.elfhosted.com', 'comet.elfhosted.com', 'thepiratebay-plus.strem.fun', 'torrentsdb.com'];
@@ -34,7 +38,11 @@ export function sourceSearch(value: unknown): SourceSearch | undefined {
     ...(v.provider === 'addons' && Array.isArray(v.addons) ? { addons: v.addons.slice(0, 5).map((value): AddonSearch => {
       const a = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
       return { slot: count(a.slot), host: addonHost(a.host), outcome: OUTCOMES.includes(a.outcome as string) ? a.outcome as AddonSearch['outcome'] : 'invalid', streams: count(a.streams), infohash: count(a.infohash), usable: count(a.usable), url_only: count(a.url_only), named: count(a.named) };
-    }) } : {}) };
+    }) } : {}),
+    ...(v.metadata && typeof v.metadata === 'object' ? { metadata: metadataSearch(v.metadata as Record<string, unknown>) } : {}) };
+}
+function metadataSearch(m: Record<string, unknown>): MetadataSearch {
+  return { eligible: count(m.eligible), looked_up: count(m.looked_up), resolved: count(m.resolved), cached: count(m.cached), timed_out: count(m.timed_out), matched: count(m.matched), ms: typeof m.ms === 'number' && m.ms >= 0 ? Math.min(Math.round(m.ms), 60000) : 0 };
 }
 /** A request may search again after skipping a dead swarm: what was opened adds up, the listing is the latest. */
 export function addSearch(before: SourceSearch | undefined, next: SourceSearch): SourceSearch {
