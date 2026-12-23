@@ -20,6 +20,7 @@ export const NOTICES: Record<string, string> = {
   media_too_large: 'Arquivo grande demais para extração. Escolha uma fonte menor. / File too large.',
   slow_swarm: 'O torrent desta fonte não está entregando dados agora. Tente outra fonte ou abra de novo em alguns minutos. / Torrent unavailable now.',
   rate_limited: 'Limite por hora atingido. Tente de novo mais tarde. / Hourly limit reached.',
+  // Kept only so notice URLs from listings cached by older versions still answer; no longer listed.
   missing_language: 'Este arquivo não tem legenda embutida no seu idioma. Escolha outra fonte. / No embedded subtitle in your language.',
 };
 function noticeCode(error: unknown): string | undefined {
@@ -208,7 +209,7 @@ export class HostedService {
       this.state.grant(user.id, caption);
       return { id: `ssb-${lang}-${caption}`, lang, label: 'Hospedado: ' + label + ' - Completa', url: new URL(`/${token}/subtitle/${key}/${caption}.srt`, this.config.publicBaseUrl).toString() };
     });
-    if (!preferred.has('all') && !shown.some(t => preferred.has(t.lang) && !t.partial)) subtitles.push(this.notice(user, token, 'missing_language'));
+    // No track in the viewer's language: list nothing extra. A notice entry looked like a broken subtitle on the TV.
     this.schedulePreparation(user, key, catalog);
     return { subtitles, cacheMaxAge: 0 };
   }
