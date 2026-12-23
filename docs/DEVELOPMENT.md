@@ -35,7 +35,8 @@ The Community `compose.hosted.yaml` caps the service at 1 CPU, 1 GiB RAM and 96 
 - Eight total jobs including the active job, at most two per installation; source resolution, discovery and extraction share one fair worker. Queue wait expires after two minutes.
 - Eight bounded caption readers for the independent engine.
 - Extraction budget: five minutes, 64 MiB requested bytes and 2,000 range requests.
-- At most 64 HTTP connections; HTTP and cold-work quotas are per installation. Uncached catalogs and extractions are limited to six each per hour per installation.
+- At most 64 HTTP connections; HTTP and cold-work quotas are per installation. Uncached catalogs and extractions are limited to six each per hour per installation. A search that finds no usable source is not charged to the catalog quota; it has its own limit of twelve per hour.
+- At most 128 text tracks are read from one MKV and 32 listed, the installation's languages first (all of them when it chose every language).
 - Complete caption cache: 256 MiB, 48-hour sliding retention; pieces: 2 GiB in a separately owned directory.
 - Overload is rejected with bounded failures and `Retry-After`, not unlimited parallel work. See the queue/state implementation for the exact status classification.
 

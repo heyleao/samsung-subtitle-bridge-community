@@ -13,6 +13,8 @@ import { SafeError } from './types.js';
 
 /** Indexed caption blocks per track; long series episodes with signs/karaoke exceed 3000. */
 export const MAX_INDEXED_CUES = 6000;
+/** Text tracks read from one MKV. Multi-language releases carry 40+; the listing is bounded separately. */
+export const MAX_TEXT_TRACKS = 128;
 /** Times one caption group may time out and go back to the queue before the extraction fails. */
 export const MAX_GROUP_REQUEUES = 4;
 
@@ -70,7 +72,7 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
   if (!trackEntry || !cueEntry) throw new SafeError('indexed_subtitles_required');
   const tracks = (await parseTracks(reader, segment.segmentDataOffset, trackEntry.position))
     .filter(t => ['S_TEXT/ASS', 'S_TEXT/SSA', 'S_TEXT/UTF8', 'S_TEXT/WEBVTT'].includes(t.codecId));
-  if (tracks.length > 32 || new Set(tracks.map(t => t.trackNumber)).size !== tracks.length) throw new SafeError('subtitle_track_budget');
+  if (tracks.length > MAX_TEXT_TRACKS || new Set(tracks.map(t => t.trackNumber)).size !== tracks.length) throw new SafeError('subtitle_track_budget');
   const allCues = await parseCues(reader, segment.segmentDataOffset, cueEntry.position);
   const descriptors: DiscoveredTrack[] = [];
   for (const track of tracks) {
