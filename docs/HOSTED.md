@@ -62,6 +62,15 @@ Each installation receives a separate key. Do not distribute one personal key to
 
 Selecting a unique indexed language track can first use a matching SRT/ASS from the same torrent. If it is absent, unsafe or invalid, the MKV path is retained. Normal source verification remains mandatory; the engine does not switch episode or edition to find subtitles. Keep `engineUrl`, invitation and installation keys unchanged. See [matching rules and limits](FAST-PATH.md).
 
+## Stream Addons
+
+`/configure` accepts up to five stream addons, one HTTPS manifest address per line. Only those are searched for the file being played; without a list, the default Torrentio is used. An address can be changed only by installing again.
+
+- Only streams that name a torrent, a file index and a filename can be used. Ready-made links (debrid) are counted as `url_only` in the request log and never opened.
+- Recognised debrid keys are removed from the address before it is stored.
+- An address with an encoded private configuration is refused, because it may hold a credential. Set `HOSTED_ADDON_PRIVATE_CONFIG=1` to accept and store such addresses encrypted.
+- Addresses are encrypted with a key derived from the invitation code. Keep that code in your backup: changing it makes the stored lists unreadable.
+
 ## 4. Measure And Update
 
 ### Storage And Cleanup

@@ -3,8 +3,11 @@
  * entries were considered and opened, and what did not match. Counts only; never names,
  * torrent hashes, addresses or exact sizes.
  */
+/** One chosen stream addon's answer, by its position in the installation's list. */
+export type AddonSearch = { slot: number; host: string; outcome: 'ok' | 'timeout' | 'unavailable' | 'invalid'; streams: number; infohash: number; usable: number; url_only: number; named: number };
 export type SourceSearch = {
-  provider: 'torrentio';
+  /** 'addons': the installation's own list; 'torrentio': the default. */
+  provider: 'torrentio' | 'addons';
   /** Provider lookups: more than one when a dead swarm was skipped. */
   searches: number;
   /** Entries in the provider's latest answer, and how many of them carry the client's filename. */
@@ -13,8 +16,12 @@ export type SourceSearch = {
   candidates: number; tested: number;
   /** Opened torrents whose file differed from the request, by what differed. */
   mismatch: { name: number; size: number; hash: number };
+  addons?: AddonSearch[];
 };
-const PROVIDERS = ['torrentio'];
+const PROVIDERS = ['torrentio', 'addons'], OUTCOMES = ['ok', 'timeout', 'unavailable', 'invalid'];
+/** Public addons worth telling apart; any other host could identify its owner. */
+const HOSTS = ['torrentio.strem.fun', 'mediafusion.elfhosted.com', 'comet.elfhosted.com', 'thepiratebay-plus.strem.fun', 'torrentsdb.com'];
+export const addonHost = (host: unknown) => typeof host === 'string' && HOSTS.includes(host) ? host : 'other';
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, 1000) : 0;
 
 /** Rebuilds the object from known fields, so nothing unexpected can reach the log. */
@@ -23,7 +30,11 @@ export function sourceSearch(value: unknown): SourceSearch | undefined {
   const v = value as Record<string, unknown>, m = (v.mismatch && typeof v.mismatch === 'object' ? v.mismatch : {}) as Record<string, unknown>;
   if (typeof v.provider !== 'string' || !PROVIDERS.includes(v.provider)) return;
   return { provider: v.provider as SourceSearch['provider'], searches: Math.max(1, count(v.searches)), listed: count(v.listed), named: count(v.named), candidates: count(v.candidates), tested: count(v.tested),
-    mismatch: { name: count(m.name), size: count(m.size), hash: count(m.hash) } };
+    mismatch: { name: count(m.name), size: count(m.size), hash: count(m.hash) },
+    ...(v.provider === 'addons' && Array.isArray(v.addons) ? { addons: v.addons.slice(0, 5).map((value): AddonSearch => {
+      const a = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+      return { slot: count(a.slot), host: addonHost(a.host), outcome: OUTCOMES.includes(a.outcome as string) ? a.outcome as AddonSearch['outcome'] : 'invalid', streams: count(a.streams), infohash: count(a.infohash), usable: count(a.usable), url_only: count(a.url_only), named: count(a.named) };
+    }) } : {}) };
 }
 /** A request may search again after skipping a dead swarm: what was opened adds up, the listing is the latest. */
 export function addSearch(before: SourceSearch | undefined, next: SourceSearch): SourceSearch {

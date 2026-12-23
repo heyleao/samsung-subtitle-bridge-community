@@ -49,6 +49,7 @@ export class HostedState {
       CREATE TABLE IF NOT EXISTS catalogs (key TEXT PRIMARY KEY, value TEXT NOT NULL, touched INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS grants (owner TEXT NOT NULL, key TEXT NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner,key));
       CREATE TABLE IF NOT EXISTS installation_roles (owner TEXT PRIMARY KEY, role TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS stream_addons (owner TEXT PRIMARY KEY, sealed TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS signup_limits (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS signup_challenges (key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS telemetry (day INTEGER NOT NULL, owner TEXT NOT NULL, metric TEXT NOT NULL, bucket INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, max_ms INTEGER NOT NULL, PRIMARY KEY(day,owner,metric,bucket));
@@ -91,7 +92,7 @@ export class HostedState {
     if (!installation) return false;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const table of ['grants', 'usage', 'installation_roles', 'telemetry', 'telemetry_errors']) this.db.prepare(`DELETE FROM ${table} WHERE owner=?`).run(installation.id);
+      for (const table of ['grants', 'usage', 'stream_addons', 'installation_roles', 'telemetry', 'telemetry_errors']) this.db.prepare(`DELETE FROM ${table} WHERE owner=?`).run(installation.id);
       this.db.prepare('DELETE FROM installations WHERE id=?').run(installation.id);
       this.db.exec('COMMIT'); return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -135,6 +136,15 @@ export class HostedState {
     this.db.prepare(`INSERT INTO usage VALUES(?,?,?,1) ON CONFLICT(owner,bucket) DO UPDATE SET count=CASE WHEN usage.window=excluded.window THEN usage.count+1 ELSE 1 END,window=excluded.window`).run(owner, bucket, window);
     const row = this.db.prepare('SELECT count FROM usage WHERE owner=? AND bucket=?').get(owner, bucket)!;
     if (Number(row.count) > limit) throw new SafeError('rate_limited');
+  }
+  /** Encrypted by AddonVault before it gets here. */
+  setAddons(owner: string, sealed: string) {
+    if (!/^v1\.[A-Za-z0-9_-]{39,16384}$/.test(sealed) || !this.db.prepare('SELECT 1 FROM installations WHERE id=?').get(owner)) throw new SafeError('invalid_addon_settings');
+    this.db.prepare('INSERT INTO stream_addons VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET sealed=excluded.sealed').run(owner, sealed);
+  }
+  addons(owner: string): string | undefined {
+    const row = this.db.prepare('SELECT sealed FROM stream_addons WHERE owner=?').get(owner);
+    return row ? String(row.sealed) : undefined;
   }
   /** Throws like consume() when the bucket is already spent, without charging it. */
   check(owner: string, bucket: string, limit: number, durationMs: number): void {
@@ -260,6 +270,7 @@ export class HostedState {
     this.db.prepare('DELETE FROM catalogs WHERE key NOT IN (SELECT key FROM catalogs ORDER BY touched DESC LIMIT 2000)').run();
     this.db.prepare('DELETE FROM grants WHERE touched<=?').run(before);
     this.db.prepare('DELETE FROM usage WHERE owner NOT IN (SELECT id FROM installations)').run();
+    this.db.prepare('DELETE FROM stream_addons WHERE owner NOT IN (SELECT id FROM installations)').run();
     this.db.prepare('DELETE FROM telemetry WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
     this.db.prepare('DELETE FROM telemetry_errors WHERE day<?').run(Math.floor(this.now() / 86400000) - 13);
     this.db.prepare('DELETE FROM extraction_samples WHERE at<?').run((Math.floor(this.now() / 86400000) - 13) * 86400000);

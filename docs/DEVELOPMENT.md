@@ -21,7 +21,7 @@ The Docker build runs build, typecheck and the production dependency audit. The 
 ## How It Works
 
 1. Stremio requests subtitles with a video ID and optional filename, size and hash.
-2. The fixed source provider and loopback torrent adapter identify the exact media. Client-supplied engine origins, arbitrary video URLs and private-peer bypasses are not accepted.
+2. The source provider, or up to five stream addons chosen by the installation, and the loopback torrent adapter identify the exact media. Client-supplied engine origins, arbitrary video URLs and private-peer bypasses are not accepted.
 3. Matching uses exact filename/size and bounded OpenSubtitles lookup-checksum verification when needed. Ambiguity is rejected; that checksum is a lookup aid, not proof of authenticity.
 4. The MKV parser discovers indexed text tracks. After selection, extraction first tries an unambiguous same-torrent SRT/ASS for a unique language track; otherwise it reads bounded MKV ranges. Text passes through FFmpeg into an atomic SRT cache. See [fast-path rules](FAST-PATH.md).
 5. Track keys bind the media and subtitle identity. Each installation must independently receive a caption grant before download; a known cache key alone grants nothing. Complete matching captions can be reused without extracting again.
@@ -40,11 +40,15 @@ The Community `compose.hosted.yaml` caps the service at 1 CPU, 1 GiB RAM and 96 
 - Complete caption cache: 256 MiB, 48-hour sliding retention; pieces: 2 GiB in a separately owned directory.
 - Overload is rejected with bounded failures and `Retry-After`, not unlimited parallel work. See the queue/state implementation for the exact status classification.
 
+- Chosen stream addons are asked in parallel, 12 seconds and 4 MiB each; one that fails loses only its own entries.
+
 These are protective limits, not a guarantee of public-service capacity. Qualify new deployments with their own sources, networking and concurrency.
 
 ## Safety Requirements
 
 - Preserve fixed-origin validation, partial-response bounds, total-size checks and redirect refusal.
+- Stream addon addresses are user input that the server contacts. Accept only HTTPS names on the default port, check every resolved address on the socket that is used, and refuse redirects (`src/stream-addons.ts`).
+- Those addresses can carry credentials. Recognised debrid keys are removed, unreadable configuration is refused, and the rest is stored with AES-256-GCM under a key derived from the invite secret. Never log or return an address; name it by its position. Changing the invite secret makes stored lists unreadable.
 - Feed FFmpeg subtitle text through pipes, not arbitrary network URLs.
 - Public caption responses wait for complete tracks, including retained old preview URL shapes. A subtitle already loaded by the player does not grow.
 - Keep track identity and checkpoint authentication intact. HMAC authentication is not encryption.

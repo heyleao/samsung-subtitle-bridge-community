@@ -64,6 +64,15 @@ A fonte precisa informar um nome MKV exato e não ambíguo. Legendas ASS/SSA/SRT
 
 A seleção de uma faixa indexada de idioma único pode usar primeiro um SRT/ASS do mesmo torrent, com nome-base, pasta e idioma compatíveis. Sem arquivo seguro e válido, o MKV continua sendo usado. A verificação normal da origem permanece obrigatória; o motor não troca de episódio ou edição para buscar uma legenda. Não é preciso alterar o `engineUrl`, o convite ou a chave. Veja [regras e limitações](FAST-PATH.pt-BR.md).
 
+## Addons de Streams
+
+O `/configure` aceita até cinco addons de streams, um endereço HTTPS de manifesto por linha. Só eles são consultados para achar o arquivo em reprodução; sem lista, vale o Torrentio padrão. Para trocar a lista é preciso instalar de novo.
+
+- Só servem streams que informam torrent, posição e nome do arquivo. Links prontos (debrid) são contados como `url_only` no registro e nunca abertos.
+- Chaves de debrid reconhecidas são retiradas do endereço antes de guardar.
+- Endereço com configuração privada codificada é recusado, porque pode conter uma credencial. Use `HOSTED_ADDON_PRIVATE_CONFIG=1` para aceitar e guardar esses endereços cifrados.
+- Os endereços são cifrados com uma chave derivada do código de convite. Mantenha esse código no backup: trocá-lo torna as listas guardadas ilegíveis.
+
 ## 4. Medir e Atualizar
 
 ### Armazenamento e Limpeza
