@@ -40,6 +40,7 @@ The Community `compose.hosted.yaml` caps the service at 1 CPU, 1 GiB RAM and 96 
 - Complete caption cache: 256 MiB, 48-hour sliding retention; pieces: 2 GiB in a separately owned directory.
 - Overload is rejected with bounded failures and `Retry-After`, not unlimited parallel work. See the queue/state implementation for the exact status classification.
 
+- A file whose track list has no text subtitle (none at all, or image subtitles only) is answered from that list: the index at the end of the file is not read and the torrent is dropped at once. The empty result is kept like any other. An MKV whose text tracks have no index is kept as empty for 6 hours, then read again. The request log's `gap` says why nothing is listed in the viewer's languages: `no_subtitles`, `image_only`, `unindexed`, `no_user_language`, or `empty_unclassified` for results stored before this.
 - When no listed source is the requested file, the file lists of at most 4 torrents listed without one are read from the swarm, in parallel, within 4 seconds in all; nothing is downloaded or added to the engine. Lists are remembered for 6 hours, failures for 10 minutes.
 - Chosen stream addons are asked in parallel, 12 seconds and 4 MiB each; one that fails loses only its own entries.
 

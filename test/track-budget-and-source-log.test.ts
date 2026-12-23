@@ -122,10 +122,10 @@ test('failed searches leave the catalog quota alone and are bounded by their own
 });
 
 test('a source that was found but fails while reading still counts as a catalog', async () => {
-  await withService({ discover: async () => { throw new SafeError('indexed_subtitles_required'); } }, async (service, state) => {
+  await withService({ discover: async () => { throw new SafeError('subtitle_track_budget'); } }, async (service, state) => {
     const user = state.createInstallation(['eng']), codes: (string | undefined)[] = [];
     for (let n = 1; n <= 7; n++) { const diag: RequestDiagnostics = {}; await service.subtitles(user.installation, request(n), user.token, diag).catch(() => {}); codes.push(diag.code); }
-    assert.deepEqual(codes, [...Array(6).fill('indexed_subtitles_required'), 'rate_limited']);
+    assert.deepEqual(codes, [...Array(6).fill('subtitle_track_budget'), 'rate_limited']);
   });
 });
 

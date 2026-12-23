@@ -40,7 +40,7 @@ export class HostedState {
   private reading = new Map<string, Promise<string | null>>();
   private working = 0;
   private cleaning?: Promise<{ removed: number; bytes: number }>;
-  constructor(readonly directory: string, private readonly now = Date.now, private readonly retention = RETENTION) {
+  constructor(readonly directory: string, readonly now = Date.now, private readonly retention = RETENTION) {
     this.db = new DatabaseSync(join(directory, 'hosted.sqlite'));
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2048;
       CREATE TABLE IF NOT EXISTS installations (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, languages TEXT NOT NULL, touched INTEGER NOT NULL);
