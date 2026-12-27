@@ -5,7 +5,7 @@ import type { Config } from './types.js';
 import { SafeError } from './types.js';
 
 /** Two reads of 12 s: a healthy swarm answers well within that, a mute one fails in about 25 s instead of 60. */
-export const DISCOVERY_READ = { attempts: 2, timeoutMs: 12000 };
+export const DISCOVERY_READ = { attempts: 3, timeoutMs: 20000 };
 
 export function validateConfig(input: Config): Config {
   const engine = new URL(input.engineUrl);

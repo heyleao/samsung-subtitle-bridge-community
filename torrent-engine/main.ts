@@ -20,9 +20,9 @@ const peerLimit = bounded('SSB_PEER_LIMIT', 48, 8, 96);
 // Files larger than the 2 GiB piece cache are extracted in segments: each segment stops
 // at 1.5 GiB of cached pieces, the torrent is retired and the checkpoint resumes.
 const maxMediaGiB = bounded('SSB_MAX_MEDIA_GIB', 8, 1, 32);
-const metadataTimeoutS = bounded('SSB_METADATA_TIMEOUT_S', 20, 5, 60);
+const metadataTimeoutS = bounded('SSB_METADATA_TIMEOUT_S', 60, 5, 60);
 // 0 turns off the background request for swarms that missed the wait.
-const lateMetadataS = bounded('SSB_LATE_METADATA_S', 40, 0, 60);
+const lateMetadataS = bounded('SSB_LATE_METADATA_S', 120, 0, 300);
 const discovery: string[] = ['--disable-trackers'];
 if (process.env.SSB_PUBLIC_TRACKER === 'opentrackr') {
   try {

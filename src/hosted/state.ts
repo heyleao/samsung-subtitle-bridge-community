@@ -168,6 +168,11 @@ export class HostedState {
     this.db.prepare('UPDATE catalogs SET touched=? WHERE key=?').run(this.now(), key);
     return JSON.parse(String(row.value)) as T;
   }
+  /** Fresh catalogs keyed by a request hash (64 hex), newest first, without touching them; for one-time index backfills. */
+  catalogEntries(limit = 2000): { key: string; value: string }[] {
+    return this.db.prepare("SELECT key, value FROM catalogs WHERE touched>? AND length(key)=64 ORDER BY touched DESC LIMIT ?").all(this.now() - this.retention.completeMs, limit)
+      .map(row => ({ key: String(row.key), value: String(row.value) }));
+  }
   saveCatalog(key: string, value: unknown) {
     const json = JSON.stringify(value);
     if (Buffer.byteLength(json) > 65536) throw new SafeError('catalog_budget');

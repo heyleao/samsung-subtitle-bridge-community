@@ -22,13 +22,13 @@ const UNINDEXED_RETRY_MS = 6 * 3600000;
 export type ListingGap = EmptyReason | 'no_user_language' | 'empty_unclassified';
 type SourceHint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: MediaFile };
 /** Failures the viewer can act on (pick another source, wait): shown as a one-line subtitle instead of an empty list. */
-export const NOTICES: Record<string, string> = {
+export /** Kept only so notice URLs from listings cached by older versions still answer; none is listed any more. */
+const NOTICES: Record<string, string> = {
   ambiguous_source: 'Este nome de arquivo existe em versões diferentes. Escolha outra fonte. / Ambiguous source, pick another one.',
   exact_mkv_filename_required: 'Só arquivos MKV têm legenda embutida extraível. Escolha uma fonte .mkv. / MKV sources only.',
   exact_source_not_found: 'Fonte não encontrada no provedor de torrents. Escolha outra fonte. / Source not found.',
   media_too_large: 'Arquivo grande demais para extração. Escolha uma fonte menor. / File too large.',
   slow_swarm: 'O torrent desta fonte não está entregando dados agora. Tente outra fonte ou abra de novo em alguns minutos. / Torrent unavailable now.',
-  // Kept only so notice URLs from listings cached by older versions still answer; no longer listed.
   rate_limited: 'Limite por hora atingido. Tente de novo mais tarde. / Hourly limit reached.',
   missing_language: 'Este arquivo não tem legenda embutida no seu idioma. Escolha outra fonte. / No embedded subtitle in your language.',
 };
@@ -62,7 +62,7 @@ export function episodeKey(owner: string, request: MediaRequest) {
 /** Entries listed to a viewer who chose languages; their languages rank first, so others are cut. */
 const MAX_LISTED_TRACKS = 32;
 /** For the request log only; never changes the answer. */
-export type RequestDiagnostics = { code?: string; tracks?: number; search?: SourceSearch; gap?: ListingGap };
+export type RequestDiagnostics = { code?: string; tracks?: number; search?: SourceSearch; gap?: ListingGap; hit?: 'name_only_cache_hit' };
 /** A shared job's failure is recorded once, by the phase that raised it, not again by merged waiters. */
 const recordedFailures = new WeakSet<object>();
 export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
@@ -72,6 +72,14 @@ export function verifiedCacheAlias(extra: SubtitleExtra): string | undefined {
 }
 export type MediaRequest = { type: string; id: string; extra: SubtitleExtra };
 type Operations = { resolve: (request: MediaRequest, hint?: SourceHint, searched?: (search: SourceSearch) => void) => Promise<MediaFile>; discover: typeof discoverTracks; extract: typeof extractTrack; release?: () => Promise<void>; downloadedBytes?: () => Promise<number | null> };
+/**
+ * Catalogs with subtitles made from a request with name, size and hash, by episode and file name.
+ * A request with the file name only, which several torrents may share, can then reuse the one that exists.
+ */
+function nameAliasKey(request: MediaRequest) {
+  return 'name-alias-v1:' + createHash('sha256').update(JSON.stringify([request.type, request.id, request.extra.filename?.normalize('NFC') ?? null])).digest('hex');
+}
+const MAX_NAME_ALIASES = 8;
 export function requestKey(request: MediaRequest): string {
   const { type, id, extra } = request;
   if (!['movie', 'series'].includes(type) || !/^(tt\d{1,12}(?::\d{1,4}:\d{1,4})?|kitsu:\d{1,12}(?::\d{1,4})?)$/.test(id)) throw new SafeError('unsupported_media_id');
@@ -114,6 +122,8 @@ export class HostedService {
   private lastCatalog: { status: string; hasVideoHash: boolean; hasVideoSize: boolean; error?: string } | null = null;
   /** Episodes charged against the hourly limit recently, and whether their one repeat was used. */
   private charged = new Map<string, { until: number; repeated: boolean }>();
+  /** Episode and file names already looked up in catalogs made before the name index. */
+  private backfilled = new Set<string>();
   private repeatIsFree(episode: string) {
     const item = this.charged.get(episode);
     if (!item || item.until <= this.state.now() || item.repeated) return false;
@@ -174,12 +184,11 @@ export class HostedService {
       diag.code = errorCode(error);
       // Not an MKV, or no name and no hash to find it by: nothing to extract, so nothing to list.
       if (error instanceof SafeError && error.code === 'exact_mkv_filename_required') { diag.tracks = 0; return { subtitles: [], cacheMaxAge: 0 }; }
-      const code = noticeCode(error);
-      if (!code) throw error;
-      // A spent hourly limit lists nothing: the TV showed its notice entry as a subtitle that fails to load.
-      if (code === 'rate_limited') { diag.tracks = 0; return { subtitles: [], cacheMaxAge: 0 }; }
+      // Actionable failures list nothing: the TV showed a notice entry as a subtitle that fails to load.
+      // The reason stays in diag (the request log) and in telemetry.
+      if (!noticeCode(error)) throw error;
       diag.tracks = 0;
-      return { subtitles: [this.notice(user, token, code)], cacheMaxAge: 0 };
+      return { subtitles: [], cacheMaxAge: 0 };
     }
   }
   /** The media id (e.g. tt1234567:1:2) of a catalog, for the request log; never names or hashes. */
@@ -202,6 +211,29 @@ export class HostedService {
     } };
     this.remember(key, request);
     let catalog = this.fresh(this.state.catalog<Catalog>(key));
+    // File name only: if exactly one catalog with subtitles exists for this episode and name, it is that file's.
+    // Nothing new is searched or extracted on a name alone that other torrents may share.
+    if (!catalog && request.extra.filename !== undefined && request.extra.videoSize === undefined && request.extra.videoHash === undefined) {
+      const alias = this.state.catalog<{ kind: string; keys: string[] }>(nameAliasKey(request));
+      let keys = alias?.kind === 'name-alias-v1' && Array.isArray(alias.keys) ? alias.keys.filter(k => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k)) : [];
+      // Catalogs made before this index existed: looked up once per episode and name, then indexed.
+      if (!alias && !this.backfilled.has(nameAliasKey(request))) {
+        this.backfilled.add(nameAliasKey(request));
+        if (this.backfilled.size > 2000) this.backfilled.delete(this.backfilled.values().next().value!);
+        keys = this.state.catalogEntries().filter(({ value }) => {
+          try { const c = JSON.parse(value) as Catalog; return !!c.tracks?.length && c.request?.type === request.type && c.request.id === request.id && !!c.request.extra.videoSize && !!c.request.extra.videoHash && c.request.extra.filename?.normalize('NFC') === request.extra.filename!.normalize('NFC'); }
+          catch { return false; }
+        }).map(({ key }) => key).slice(0, MAX_NAME_ALIASES);
+        if (keys.length) this.state.saveCatalog(nameAliasKey(request), { kind: 'name-alias-v1', keys });
+      }
+      const found = keys.map(k => ({ k, c: this.fresh(this.state.catalog<Catalog>(k)) }))
+        .filter(({ k, c }) => c?.tracks.length && c.request && requestKey(c.request) === k && c.request.type === request.type && c.request.id === request.id
+          && c.request.extra.filename?.normalize('NFC') === request.extra.filename!.normalize('NFC'));
+      if (found.length === 1) {
+        key = found[0]!.k; catalog = found[0]!.c!; request = catalog.request!;
+        this.remember(key, request); diag.hit = 'name_only_cache_hit';
+      }
+    }
     // Only the private verified-cache importer writes this namespace; public requests never seed it.
     if (!catalog) {
       const alias = verifiedCacheAlias(request.extra);
@@ -275,6 +307,11 @@ export class HostedService {
           const result: Catalog = { file, tracks, request, ...(addons.length ? { viaAddons: true } : {}), ...(viaMetadata ? { viaMetadata: true } : {}), ...(Object.keys(hints).length ? { hints } : {}),
             ...(empty ? { empty } : {}), ...(empty === 'unindexed' ? { until: this.state.now() + UNINDEXED_RETRY_MS } : {}) };
           this.state.saveCatalog(key, result);
+          if (tracks.length && request.extra.filename !== undefined && request.extra.videoSize && request.extra.videoHash) {
+            const alias = this.state.catalog<{ kind: string; keys: string[] }>(nameAliasKey(request));
+            const old = alias?.kind === 'name-alias-v1' && Array.isArray(alias.keys) ? alias.keys : [];
+            this.state.saveCatalog(nameAliasKey(request), { kind: 'name-alias-v1', keys: [key, ...old.filter(k => k !== key)].slice(0, MAX_NAME_ALIASES) });
+          }
           // Nothing will be extracted from this file: drop the torrent now instead of after ten idle minutes.
           if (empty) await this.operations.release?.().catch(() => { this.metrics.cleanupErrors++; });
           this.state.record(user.id, 'catalog_cold', performance.now() - started);
