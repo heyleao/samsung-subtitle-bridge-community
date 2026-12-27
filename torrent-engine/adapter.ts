@@ -26,6 +26,8 @@ const MAX_RANGE = 8 * 1024 * 1024;
 const MAX_BYTES = 128 * 1024 * 1024;
 // Finish with a classified response before the extraction client's 20s deadline.
 const STREAM_TIMEOUT_MS = 18000;
+/** Healthy swarms sent the file list within 15 s in every measurement; a mute one now fails in 20 s instead of 60. */
+export const METADATA_TIMEOUT_MS = 20000;
 export const MAX_PARALLEL_RANGES = 12;
 
 /** Coarse size class for a rejected file: enough to size the limit, never the exact size. */
@@ -423,7 +425,7 @@ export function createTorrentAdapter(options: Options) {
         // selection is cleared, so large files cannot race into background downloads.
         const remaining = until - Date.now();
         if (remaining <= 1000) throw new EngineError('source_verification_timeout', 503);
-        const metadataTimeout = Math.min(options.metadataTimeoutMs ?? 60000, remaining - 1000);
+        const metadataTimeout = Math.min(options.metadataTimeoutMs ?? METADATA_TIMEOUT_MS, remaining - 1000);
         let addSettled = false;
         try {
           const asked = Date.now();

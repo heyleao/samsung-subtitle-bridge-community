@@ -38,6 +38,8 @@ export interface Config {
   ffmpegPath: string;
   supportUrl?: string;
   subtitleReaders?: number;
+  /** Header and index reads while listing a torrent's tracks: a mute swarm fails within attempts x timeout. */
+  discoveryRead?: { attempts: number; timeoutMs: number };
 }
 export class SafeError extends Error {
   constructor(public readonly code: string) { super(code); }

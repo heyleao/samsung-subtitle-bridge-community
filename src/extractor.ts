@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { RangeReader, parseSegment, parseTracks, parseCues, parseElementHeader, readTargetedBlocks, assembleSubtitle, getSubtitleFormat } from '@covil/mkv-core';
 import { Engine, createRangeFetch, mediaUrl } from './engine.js';
+import { DISCOVERY_READ } from './config.js';
 import { SubtitleCheckpoint } from './checkpoint.js';
 import { subtitleLanguage, nameLanguage, partialTrack } from './languages.js';
 import { cleanSrt, playableSrt } from './srt.js';
@@ -66,9 +67,9 @@ export function slowSwarmPolicy(readers: number, jobs: number[][], signal: Abort
   return policy;
 }
 
-async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
+async function openIndex(file: MediaFile, config: Config, signal: AbortSignal, policy: { attempts: number; timeoutMs: number } = { attempts: 3, timeoutMs: 20000 }) {
   const url = mediaUrl(config.engineUrl, file);
-  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? { attempts: 3, timeoutMs: 20000 } : {});
+  const range = createRangeFetch(url, signal, fetch, file.size, config.engineMode === 'torrent' ? policy : {});
   const reader = new RangeReader(url, { allowFullDownload: false, fetch: range.fetch, readAheadSize: 4096 });
   await reader.init();
   if (reader.size !== file.size) throw new SafeError('media_size_changed');
@@ -101,7 +102,8 @@ async function openIndex(file: MediaFile, config: Config, signal: AbortSignal) {
 }
 
 export async function discoverTracks(file: MediaFile, config: Config): Promise<Discovery> {
-  const result = await openIndex(file, config, AbortSignal.timeout(config.engineMode === 'torrent' ? 90000 : 20000));
+  // Listing stops early on a mute swarm; extraction keeps the longer policy, its blocks are spread over the file.
+  const result = await openIndex(file, config, AbortSignal.timeout(config.engineMode === 'torrent' ? 90000 : 20000), config.discoveryRead ?? DISCOVERY_READ);
   return result.empty ? Object.assign([] as DiscoveredTrack[], { empty: result.empty }) : result.descriptors;
 }
 
