@@ -15,8 +15,9 @@ const SLOW = !process.env.SSB_SLOW_TESTS;
  * timeout_ms it was given and answers an error once that runs out.
  * listAfter: when each swarm sends its file list (Infinity: never).
  */
-function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number, options: { lateMetadataMs?: number } = {}) {
-  const states = new Map<string, string>(), events: string[] = [], adds: string[] = [];
+/** refuseAfter: rqbit gives up on the second magnet ask (the first background one) after this long, as seen on the beta. */
+function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number, options: { lateMetadataMs?: number; refuseAfter?: number } = {}) {
+  const states = new Map<string, string>(), events: string[] = [], adds: string[] = [], lines: Record<string, unknown>[] = [];
   const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
   const torrentFile = (h: string) => Buffer.from(`d4:info${h}e`);
   const fetcher = (async (input: URL | string, init: RequestInit = {}) => {
@@ -32,8 +33,10 @@ function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number, opt
         adds.push('torrent'); states.set(h, 'paused');
         return reply({ details: { info_hash: h, files: [{ name, length: 2 * GiB }] } });
       }
-      const h = String(init.body).slice(-40), wait = Number(url.searchParams.get('timeout_ms')), after = listAfter[h] ?? Infinity;
+      const h = String(init.body).slice(-40), after = listAfter[h] ?? Infinity;
       adds.push('magnet');
+      const refused = options.refuseAfter !== undefined && adds.filter(a => a === 'magnet').length === 2;
+      const wait = refused ? Math.min(options.refuseAfter!, Number(url.searchParams.get('timeout_ms'))) : Number(url.searchParams.get('timeout_ms'));
       await new Promise((yes, no) => {
         const timer = setTimeout(yes, Math.min(after, wait));
         init.signal?.addEventListener('abort', () => { clearTimeout(timer); no(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
@@ -51,7 +54,7 @@ function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number, opt
     return reply({});
   }) as unknown as typeof fetch;
   const service = adapter.createTorrentAdapter({ backend: 'http://127.0.0.1:3030', authorization: 'Basic x', fetcher, maxMediaBytes: 8 * GiB, metadataTimeoutMs,
-    lateMetadataMs: options.lateMetadataMs ?? 0, log: (line: string) => events.push(JSON.parse(line).outcome) });
+    lateMetadataMs: options.lateMetadataMs ?? 0, log: (line: string) => { const item = JSON.parse(line); lines.push(item); events.push(item.outcome); } });
   const run = async (n: number) => {
     const started = performance.now(), trace = adapter.newTrace();
     const result = await service.resolve('movie', `tt${n}`, { filename: name }, {}, trace)
@@ -59,15 +62,14 @@ function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number, opt
     return { result, ms: performance.now() - started, trace };
   };
   const until = async (outcome: string) => { for (let i = 0; i < 400 && !events.includes(outcome); i++) await new Promise(yes => setTimeout(yes, 25)); return events.includes(outcome); };
-  return { service, run, events, adds, until, torrents: () => states.size };
+  return { service, run, events, adds, lines, until, torrents: () => states.size };
 }
 
-test('the defaults bound a mute swarm to about 20 s for the file list and 25 s for the header', () => {
-  assert.equal(adapter.METADATA_TIMEOUT_MS, 20000);
-  assert.equal(adapter.METADATA_TIMEOUT_MS + adapter.LATE_METADATA_MS, 60000, 'the background ask ends where the old wait did');
-  assert.deepEqual(DISCOVERY_READ, { attempts: 2, timeoutMs: 12000 });
-  // Two reads plus the 0.5 s pause between them.
-  assert.ok(DISCOVERY_READ.attempts * DISCOVERY_READ.timeoutMs + 500 <= 25000);
+test('the defaults wait 60 s for the file list and 3 x 20 s for the header, as before PR 10', () => {
+  // A 20 s wait lost a release that answered in time with 60 s (One Piece 21x95 took 76 s in all on the beta).
+  assert.equal(adapter.METADATA_TIMEOUT_MS, 60000);
+  assert.equal(adapter.LATE_METADATA_MS, 120000, 'then up to 2 min more in the background, only while idle');
+  assert.deepEqual(DISCOVERY_READ, { attempts: 3, timeoutMs: 20000 });
 });
 
 test('swarms that send the file list before the wait ends are used; later or never fails within the wait', async () => {
@@ -148,34 +150,34 @@ test('a header that never arrives fails within attempts x timeout as a dead swar
 test('operators can change the listing reads, within bounds', () => {
   const base = { engineUrl: 'http://127.0.0.1:11470', engineMode: 'torrent', publicBaseUrl: 'https://a.example', bindHost: '127.0.0.1', port: 7019, allowedClients: ['127.0.0.1'], token: 'd'.repeat(64), cacheDirectory: '/data', ffmpegPath: '/usr/bin/ffmpeg' } as Config;
   assert.equal(withDiscoveryEnv(base, {}).discoveryRead, undefined);
-  assert.deepEqual(validateConfig(withDiscoveryEnv(base, { SSB_DISCOVERY_READ_TIMEOUT_S: '15' })).discoveryRead, { attempts: 2, timeoutMs: 15000 });
-  assert.deepEqual(validateConfig(withDiscoveryEnv(base, { SSB_DISCOVERY_READ_ATTEMPTS: '3' })).discoveryRead, { attempts: 3, timeoutMs: 12000 });
+  assert.deepEqual(validateConfig(withDiscoveryEnv(base, { SSB_DISCOVERY_READ_TIMEOUT_S: '15' })).discoveryRead, { attempts: 3, timeoutMs: 15000 });
+  assert.deepEqual(validateConfig(withDiscoveryEnv(base, { SSB_DISCOVERY_READ_ATTEMPTS: '2' })).discoveryRead, { attempts: 2, timeoutMs: 20000 });
   for (const env of [{ SSB_DISCOVERY_READ_ATTEMPTS: '4' }, { SSB_DISCOVERY_READ_TIMEOUT_S: '30' }, { SSB_DISCOVERY_READ_TIMEOUT_S: 'x' }]) {
     assert.throws(() => validateConfig(withDiscoveryEnv(base, env)), (error: unknown) => error instanceof SafeError && error.code === 'invalid_discovery_read');
   }
 });
 
-// Real scale, opt-in (SSB_SLOW_TESTS=1): about two minutes.
-test('real scale: healthy swarms at 5, 15 and 19 s succeed; at 21 s or never they fail by about 20 s', { skip: SLOW }, async () => {
-  const s = swarm({ [hash(1)]: 5000, [hash(2)]: 15000, [hash(3)]: 19000, [hash(4)]: 21000 }, adapter.METADATA_TIMEOUT_MS);
+// Real scale, opt-in (SSB_SLOW_TESTS=1): about four minutes.
+test('real scale: swarms at 5, 45 and 59 s succeed; at 61 s or never they fail by about 60 s', { skip: SLOW }, async () => {
+  const s = swarm({ [hash(1)]: 5000, [hash(2)]: 45000, [hash(3)]: 59000, [hash(4)]: 61000 }, adapter.METADATA_TIMEOUT_MS);
   for (const n of [1, 2, 3]) assert.equal((await s.run(n)).result, 'ok', `swarm ${n}`);
   for (const n of [4, 5]) {
     const { result, ms } = await s.run(n);
     assert.equal(result, 'source_swarm_unavailable');
-    assert.ok(ms < 21000, `swarm ${n} took ${ms}`);
+    assert.ok(ms < 61000, `swarm ${n} took ${ms}`);
     console.log(`  swarm ${n}: ${(ms / 1000).toFixed(1)} s`);
   }
   await s.service.close();
 });
 
-test('real scale: a header that never arrives fails by about 25 s', { skip: SLOW }, async () => {
+test('real scale: a header that never arrives fails by about 61 s', { skip: SLOW }, async () => {
   const source = await stalling(mkv(), Infinity);
   try {
     const started = performance.now();
     await assert.rejects(discoverTracks(source.file, source.config()), (error: unknown) => error instanceof SafeError && error.code === 'range_upstream_unavailable');
     const ms = performance.now() - started;
     console.log(`  header: ${(ms / 1000).toFixed(1)} s`);
-    assert.ok(ms >= 24000 && ms <= 25500, String(ms));
+    assert.ok(ms >= 60000 && ms <= 62000, String(ms));
   } finally { await source.close(); }
 });
 
@@ -215,6 +217,33 @@ test('a background ask that also gets nothing is not repeated for that source fo
   assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
   await new Promise(yes => setTimeout(yes, 800));
   assert.deepEqual([s.events, s.adds.length], [['timed_out'], 3]);
+  await s.service.close();
+});
+
+test('when rqbit gives up early, the background ask asks again and still gets the file list', async () => {
+  // As at 23:09 on the beta: the background ask ended after 23 s of a 40 s budget. Here rqbit gives up after 0.3 s.
+  const s = swarm({ [hash(1)]: 500 }, 400, { lateMetadataMs: 5000, refuseAfter: 300 });
+  assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
+  assert.ok(await s.until('cached'));
+  const [line] = s.lines;
+  assert.equal(line!.outcome, 'cached');
+  assert.ok((line!.asks as number) >= 2, JSON.stringify(line));
+  assert.equal(line!.status, 500, 'the refusal is logged as a number only');
+  assert.equal(s.torrents(), 0);
+  assert.equal((await s.run(1)).result, 'ok');
+  await s.service.close();
+});
+
+test('a background ask runs its whole budget unless a request cancels it', async () => {
+  const s = swarm({}, 400, { lateMetadataMs: 3000, refuseAfter: 300 });
+  const started = performance.now();
+  assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
+  assert.ok(await s.until('timed_out'));
+  const spent = performance.now() - started - 400;
+  assert.ok(spent >= 2000 && spent < 3800, `background ask lasted ${spent} ms`);
+  assert.ok((s.lines[0]!.asks as number) >= 2, JSON.stringify(s.lines[0]));
+  assert.deepEqual(Object.keys(s.lines[0]!).sort(), ['asks', 'event', 'outcome', 's', 'status', 't'], 'no hash, name or address in the log');
+  assert.equal(s.torrents(), 0, 'the engine holds no torrent afterwards');
   await s.service.close();
 });
 

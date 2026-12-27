@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as pause } from 'node:timers/promises';
 import { openSubtitlesHash } from '../dist/src/engine.js';
 import { sameTorrentTextFiles } from '../dist/src/sidecars.js';
 import { addonFetcher, addonList, type AddonJson } from '../dist/src/stream-addons.js';
@@ -26,14 +27,16 @@ const MAX_RANGE = 8 * 1024 * 1024;
 const MAX_BYTES = 128 * 1024 * 1024;
 // Finish with a classified response before the extraction client's 20s deadline.
 const STREAM_TIMEOUT_MS = 18000;
-/** Healthy swarms sent the file list within 15 s in every measurement; a mute one now fails in 20 s instead of 60. */
-export const METADATA_TIMEOUT_MS = 20000;
+/** The TV waits this long for a swarm's file list. Some releases need over 20 s (One Piece took 76 s in all on the beta). */
+export const METADATA_TIMEOUT_MS = 60000;
 /**
- * After a missed wait the swarm is asked again for up to 40 s more (60 s in all, the old wait), but only
- * while the engine has nothing else to do: any new request cancels it at once. Only the .torrent file is
- * kept, so the next request for that source opens it without waiting for the swarm's file list.
+ * After a missed wait the swarm is asked again for up to 2 min more, but only while the engine has nothing
+ * else to do: any new request cancels it at once. If rqbit gives up early, it is asked again until the budget
+ * is spent. Only the .torrent file is kept, so the next request for that source opens it without waiting.
  */
-export const LATE_METADATA_MS = 40000;
+export const LATE_METADATA_MS = 120000;
+/** Pause before asking again after rqbit gave up on a swarm early. */
+const LATE_PAUSE_MS = 2000;
 const LATE_RETRY_MS = 10 * 60000, MAX_LATE_FAILURES = 100;
 /** .torrent files by info hash, bounded in count, bytes and age; the oldest go first. */
 export function torrentCache(limits = { entries: 32, bytes: 8 * 1024 * 1024, ttlMs: 6 * 3600000 }, now = () => Date.now()) {
@@ -262,9 +265,10 @@ export function createTorrentAdapter(options: Options) {
   const lateStats = { started: 0, cached: 0, cancelled: 0, timed_out: 0, used: 0 };
   let late: { controller: AbortController; done: Promise<void> } | undefined;
   const log = options.log ?? (line => console.log(line));
-  function lateOutcome(outcome: 'cached' | 'cancelled' | 'timed_out') {
+  /** s: seconds spent; asks: how many adds it took; status: rqbit's last refusal, a number only. */
+  function lateOutcome(outcome: 'cached' | 'cancelled' | 'timed_out', detail: { s: number; asks: number; status?: number }) {
     lateStats[outcome]++;
-    log(JSON.stringify({ t: new Date().toISOString(), event: 'late_metadata', outcome }));
+    log(JSON.stringify({ t: new Date().toISOString(), event: 'late_metadata', outcome, ...detail }));
   }
   const freshTorrent = (hash: string) => prefetched.get(hash);
   /** Asks a swarm that missed the wait again, while nothing else uses the engine. */
@@ -279,17 +283,33 @@ export function createTorrentAdapter(options: Options) {
       for (const key of lateFailures.keys()) { if (lateFailures.size <= MAX_LATE_FAILURES) break; lateFailures.delete(key); }
     };
     const done = (async () => {
+      const started = Date.now(), deadline = started + wait;
+      let asks = 0, status: number | undefined;
+      const detail = () => ({ s: Math.round((Date.now() - started) / 1000), asks, ...(status === undefined ? {} : { status }) });
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(wait + 5000)]);
-        const added = await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${wait}`, { method: 'POST', body: `magnet:?xt=urn:btih:${hash}`, signal }, wait + 1000);
-        await added.body?.cancel();
-        if (!added.ok) { failed(); lateOutcome('timed_out'); return; }
-        const torrent = await bounded(await backend(`/torrents/${hash}/metadata`, { signal }), 2 * 1024 * 1024);
+        let added: Response | undefined;
+        // rqbit may give up on a swarm before the budget: drop what it holds and ask again until the budget is spent.
+        while (!added) {
+          const left = deadline - Date.now();
+          // The first ask always runs; asking again needs at least a second left.
+          if (asks && left < 1000) { failed(); lateOutcome('timed_out', detail()); return; }
+          asks++;
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(left + 5000)]);
+          let response: Response | undefined;
+          try { response = await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${left}`, { method: 'POST', body: `magnet:?xt=urn:btih:${hash}`, signal }, left + 5000); }
+          catch (error) { if (controller.signal.aborted || deadline - Date.now() < 1000) throw error; }
+          await response?.body?.cancel();
+          if (response?.ok) { added = response; break; }
+          if (response) status = response.status;
+          await discard(hash);
+          if (deadline - Date.now() > LATE_PAUSE_MS + 1000) await pause(LATE_PAUSE_MS, undefined, { signal: controller.signal });
+        }
+        const torrent = await bounded(await backend(`/torrents/${hash}/metadata`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) }), 2 * 1024 * 1024);
         if (torrent[0] !== 0x64) throw new EngineError('invalid_torrent_metadata', 502);
-        prefetched.set(hash, torrent); lateOutcome('cached');
+        prefetched.set(hash, torrent); lateOutcome('cached', detail());
       } catch {
-        if (controller.signal.aborted) lateOutcome('cancelled');
-        else { failed(); lateOutcome('timed_out'); }
+        if (controller.signal.aborted) lateOutcome('cancelled', detail());
+        else { failed(); lateOutcome('timed_out', detail()); }
       } finally {
         pendingControllers.delete(controller);
         // Whether the add finished or was cut short, the engine must be left with no torrent.

@@ -12,8 +12,8 @@ const track: SubtitleTrack = { number: 3, codec: 'S_TEXT/ASS', language: 'pt-BR'
 const request: MediaRequest = { type: 'series', id: 'tt1234567:1:1', extra: { filename: 'Episode 01.mkv', videoSize: '1000' } };
 const config = (dir: string): Config => ({ engineUrl: 'http://127.0.0.1:11470', engineMode: 'torrent', publicBaseUrl: 'http://127.0.0.1:7019', bindHost: '127.0.0.1', port: 7019, allowedClients: ['127.0.0.1'], token: 'd'.repeat(64), cacheDirectory: dir, ffmpegPath: '/usr/bin/ffmpeg' });
 const unused = async (): Promise<never> => { throw Error('must_not_run'); };
-/** Actionable catalog failures come back as a single notice subtitle instead of an error. */
-const notice = async (listing: Promise<{ subtitles: { id: string }[] }>) => { const { subtitles } = await listing; assert.equal(subtitles.length, 1); return subtitles[0]!.id; };
+/** Actionable catalog failures come back as an empty list, not an error and not a notice entry; the reason is in diag. */
+const notice = async (listing: Promise<{ subtitles: { id: string }[] }>) => { const { subtitles } = await listing; assert.deepEqual(subtitles, []); return 'empty'; };
 type ErrorRow = { metric: string; phase: string; code: string; count: number };
 const errors = (state: HostedState) => (state.telemetry().errors as unknown as ErrorRow[]).map(({ metric, phase, code, count }) => ({ metric, phase, code, count: Number(count) }));
 
@@ -34,16 +34,16 @@ test('error codes never carry messages, paths or media names', () => {
 
 test('catalog failures are attributed to the phase and code that raised them', async () => {
   await withService({ resolve: async () => { throw new SafeError('exact_source_not_found'); }, discover: unused, extract: unused }, async (service, state, user) => {
-    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'ssb-notice-exact_source_not_found');
+    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'empty');
     assert.deepEqual(errors(state), [{ metric: 'catalog_error', phase: 'resolve', code: 'exact_source_not_found', count: 1 }]);
   });
   await withService({ resolve: async () => file, discover: async () => { throw Object.assign(new Error('secret path'), { name: 'TimeoutError' }); }, extract: unused }, async (service, state, user) => {
-    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'ssb-notice-slow_swarm');
+    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'empty');
     assert.deepEqual(errors(state), [{ metric: 'catalog_error', phase: 'discover', code: 'timeout', count: 1 }]);
   });
   // Seen on the beta: a torrent whose metadata never arrives fails the add as a backend error.
   await withService({ resolve: async () => { throw new SafeError('torrent_backend_unavailable'); }, discover: unused, extract: unused }, async (service, _state, user) => {
-    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'ssb-notice-slow_swarm');
+    assert.equal(await notice(service.subtitles(user.installation, request, user.token)), 'empty');
   });
 });
 
@@ -51,8 +51,7 @@ test('rate limits, invalid requests and queue rejections are no longer invisible
   await withService({ resolve: async () => { throw new SafeError('exact_source_not_found'); }, discover: unused, extract: unused }, async (service, state, user) => {
     for (let episode = 1; episode <= 13; episode++) {
       const { subtitles } = await service.subtitles(user.installation, { ...request, id: `tt1234567:1:${episode}` }, user.token);
-      if (episode <= 12) assert.deepEqual(subtitles.map(s => s.id), ['ssb-notice-exact_source_not_found']);
-      else assert.deepEqual(subtitles, [], 'a spent limit lists nothing');
+      assert.deepEqual(subtitles, [], 'no notice entry: the TV showed it as a subtitle that fails to load');
     }
     // Nothing extractable: an empty list, not a notice entry; still counted in telemetry.
     assert.deepEqual((await service.subtitles(user.installation, { ...request, extra: { filename: 'Episode 01.mp4' } }, user.token)).subtitles, []);
