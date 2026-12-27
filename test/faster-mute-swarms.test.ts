@@ -15,9 +15,10 @@ const SLOW = !process.env.SSB_SLOW_TESTS;
  * timeout_ms it was given and answers an error once that runs out.
  * listAfter: when each swarm sends its file list (Infinity: never).
  */
-function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number) {
-  const states = new Map<string, string>();
+function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number, options: { lateMetadataMs?: number } = {}) {
+  const states = new Map<string, string>(), events: string[] = [], adds: string[] = [];
   const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+  const torrentFile = (h: string) => Buffer.from(`d4:info${h}e`);
   const fetcher = (async (input: URL | string, init: RequestInit = {}) => {
     const url = new URL(String(input));
     if (url.protocol === 'https:') {
@@ -25,30 +26,45 @@ function swarm(listAfter: Record<string, number>, metadataTimeoutMs: number) {
       return reply({ streams: [{ infoHash: hash(Number(id.slice(2))), fileIdx: 0, title: `${name}\n👤 5 💾 2 GB`, behaviorHints: { filename: name } }] });
     }
     if (url.pathname === '/torrents' && init.method === 'POST') {
+      if (url.searchParams.get('is_url') !== 'true') {
+        // A .torrent file: no swarm needed for the file list.
+        const h = Buffer.from(init.body as Uint8Array).toString().match(/^d4:info([0-9a-f]{40})e$/)![1]!;
+        adds.push('torrent'); states.set(h, 'paused');
+        return reply({ details: { info_hash: h, files: [{ name, length: 2 * GiB }] } });
+      }
       const h = String(init.body).slice(-40), wait = Number(url.searchParams.get('timeout_ms')), after = listAfter[h] ?? Infinity;
-      await new Promise(yes => setTimeout(yes, Math.min(after, wait)));
+      adds.push('magnet');
+      await new Promise((yes, no) => {
+        const timer = setTimeout(yes, Math.min(after, wait));
+        init.signal?.addEventListener('abort', () => { clearTimeout(timer); no(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
+      });
       if (after > wait) return reply({ error: 'timeout' }, 500);
       states.set(h, 'paused');
       return reply({ details: { info_hash: h, files: [{ name, length: 2 * GiB }] } });
     }
-    if (url.pathname === '/torrents') return reply({ torrents: [] });
+    if (url.pathname === '/torrents') return reply({ torrents: [...states.keys()].map(info_hash => ({ info_hash })) });
     const [, , h, action] = url.pathname.split('/');
+    if (action === 'metadata') return states.has(h!) ? new Response(torrentFile(h!)) : reply({}, 404);
+    if (action === 'delete') { const had = states.delete(h!); return had ? reply({}) : reply({ error: 'not found' }, 404); }
     if (action === 'stats') return reply({ state: states.get(h!) });
     if (action === 'start') states.set(h!, 'live');
     return reply({});
   }) as unknown as typeof fetch;
-  const service = adapter.createTorrentAdapter({ backend: 'http://127.0.0.1:3030', authorization: 'Basic x', fetcher, maxMediaBytes: 8 * GiB, metadataTimeoutMs });
+  const service = adapter.createTorrentAdapter({ backend: 'http://127.0.0.1:3030', authorization: 'Basic x', fetcher, maxMediaBytes: 8 * GiB, metadataTimeoutMs,
+    lateMetadataMs: options.lateMetadataMs ?? 0, log: (line: string) => events.push(JSON.parse(line).outcome) });
   const run = async (n: number) => {
-    const started = performance.now();
-    const result = await service.resolve('movie', `tt${n}`, { filename: name }, {}, adapter.newTrace())
+    const started = performance.now(), trace = adapter.newTrace();
+    const result = await service.resolve('movie', `tt${n}`, { filename: name }, {}, trace)
       .then((inventory: object) => Object.keys(inventory)[0] === hash(n) ? 'ok' : 'other', (error: { code: string }) => error.code);
-    return { result, ms: performance.now() - started };
+    return { result, ms: performance.now() - started, trace };
   };
-  return { service, run };
+  const until = async (outcome: string) => { for (let i = 0; i < 400 && !events.includes(outcome); i++) await new Promise(yes => setTimeout(yes, 25)); return events.includes(outcome); };
+  return { service, run, events, adds, until, torrents: () => states.size };
 }
 
 test('the defaults bound a mute swarm to about 20 s for the file list and 25 s for the header', () => {
   assert.equal(adapter.METADATA_TIMEOUT_MS, 20000);
+  assert.equal(adapter.METADATA_TIMEOUT_MS + adapter.LATE_METADATA_MS, 60000, 'the background ask ends where the old wait did');
   assert.deepEqual(DISCOVERY_READ, { attempts: 2, timeoutMs: 12000 });
   // Two reads plus the 0.5 s pause between them.
   assert.ok(DISCOVERY_READ.attempts * DISCOVERY_READ.timeoutMs + 500 <= 25000);
@@ -161,4 +177,65 @@ test('real scale: a header that never arrives fails by about 25 s', { skip: SLOW
     console.log(`  header: ${(ms / 1000).toFixed(1)} s`);
     assert.ok(ms >= 24000 && ms <= 25500, String(ms));
   } finally { await source.close(); }
+});
+
+// --- A swarm that misses the wait may still answer: asked again in the background, only while idle.
+test('a swarm answering after the wait: the first request fails on time, the next one opens at once', async () => {
+  // One tenth of the real scale: wait 2 s, background 4 s more, the swarm answers 3 s after each ask (30 s real).
+  const s = swarm({ [hash(1)]: 3000 }, 2000, { lateMetadataMs: 4000 });
+  const first = await s.run(1);
+  assert.equal(first.result, 'source_swarm_unavailable');
+  assert.ok(first.ms < 2500, String(first.ms));
+  assert.ok(await s.until('cached'), 'background finished');
+  assert.equal(s.torrents(), 0, 'only the .torrent is kept, the engine holds no torrent');
+  const second = await s.run(1);
+  assert.equal(second.result, 'ok');
+  assert.ok(second.ms < 300, String(second.ms));
+  assert.equal(second.trace.prefetched, 1);
+  assert.deepEqual(s.adds, ['magnet', 'magnet', 'torrent']);
+  await s.service.close();
+});
+
+test('any new request cancels the background ask at once and is served without extra delay', async () => {
+  const s = swarm({ [hash(2)]: 100 }, 2000, { lateMetadataMs: 4000 });
+  assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
+  await new Promise(yes => setTimeout(yes, 100));
+  const other = await s.run(2);
+  assert.equal(other.result, 'ok');
+  assert.ok(other.ms < 400, String(other.ms));
+  assert.deepEqual(s.events, ['cancelled']);
+  assert.equal(s.torrents(), 1, 'only the requested torrent');
+  await s.service.close();
+});
+
+test('a background ask that also gets nothing is not repeated for that source for a while', async () => {
+  const s = swarm({}, 500, { lateMetadataMs: 500 });
+  assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
+  assert.ok(await s.until('timed_out'));
+  assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
+  await new Promise(yes => setTimeout(yes, 800));
+  assert.deepEqual([s.events, s.adds.length], [['timed_out'], 3]);
+  await s.service.close();
+});
+
+test('the background ask can be turned off', async () => {
+  const s = swarm({ [hash(1)]: 700 }, 500, { lateMetadataMs: 0 });
+  assert.equal((await s.run(1)).result, 'source_swarm_unavailable');
+  await new Promise(yes => setTimeout(yes, 300));
+  assert.deepEqual([s.events, s.adds.length], [[], 1]);
+  await s.service.close();
+});
+
+test('the .torrent cache is bounded in entries, bytes and age', () => {
+  let clock = 0;
+  const cache = adapter.torrentCache({ entries: 3, bytes: 100, ttlMs: 1000 }, () => clock);
+  for (const n of [1, 2, 3, 4]) cache.set(hash(n), Buffer.alloc(10));
+  assert.equal(cache.size, 3);
+  assert.equal(cache.get(hash(1)), undefined, 'oldest dropped first');
+  cache.set(hash(5), Buffer.alloc(90));
+  assert.deepEqual([cache.size, cache.get(hash(3)), cache.get(hash(4))?.length, cache.get(hash(5))?.length], [2, undefined, 10, 90], 'byte budget: oldest dropped until it fits');
+  cache.set(hash(6), Buffer.alloc(101));
+  assert.equal(cache.get(hash(6)), undefined, 'a file over the byte budget is not kept');
+  clock = 1001;
+  assert.equal(cache.get(hash(5)), undefined, 'expired');
 });
