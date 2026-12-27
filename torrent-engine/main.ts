@@ -20,6 +20,9 @@ const peerLimit = bounded('SSB_PEER_LIMIT', 48, 8, 96);
 // Files larger than the 2 GiB piece cache are extracted in segments: each segment stops
 // at 1.5 GiB of cached pieces, the torrent is retired and the checkpoint resumes.
 const maxMediaGiB = bounded('SSB_MAX_MEDIA_GIB', 8, 1, 32);
+const metadataTimeoutS = bounded('SSB_METADATA_TIMEOUT_S', 20, 5, 60);
+// 0 turns off the background request for swarms that missed the wait.
+const lateMetadataS = bounded('SSB_LATE_METADATA_S', 40, 0, 60);
 const discovery: string[] = ['--disable-trackers'];
 if (process.env.SSB_PUBLIC_TRACKER === 'opentrackr') {
   try {
@@ -38,6 +41,7 @@ const child = spawn('/usr/local/bin/rqbit', [
   'server', 'start', '--disable-persistence', '/torrent-cache',
 ], { env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/tmp', RQBIT_HTTP_BASIC_AUTH_USERPASS: `bridge:${password}` }, stdio: ['ignore', 'ignore', 'ignore'] });
 const adapter = createTorrentAdapter({ backend: 'http://127.0.0.1:3030', authorization: 'Basic ' + Buffer.from(`bridge:${password}`).toString('base64'),
+  metadataTimeoutMs: metadataTimeoutS * 1000, lateMetadataMs: lateMetadataS * 1000,
   ...(diskCache ? { pieceCache: diskCache, maxMediaBytes: maxMediaGiB * 1024 ** 3, segmentBytes: 1536 * 1024 ** 2 } : {}) });
 let stopping = false;
 async function stop(code = 0) {

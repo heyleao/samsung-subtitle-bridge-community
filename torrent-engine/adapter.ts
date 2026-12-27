@@ -15,17 +15,48 @@ type Hint = { prefer?: string; exclude?: string[]; addons?: string[]; known?: Kn
 export type Unlisted = { infoHash: string; title: string; seeders?: number; sizeHint?: number; filename?: string };
 type Listing = { until: number; files?: { index: number; name: string; length: number }[] };
 /** Counts for the request log (see src/source-search.ts); never names, hashes or sizes. */
-export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; metadata?: MetadataSearch; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number }; oversized?: number; silent?: number };
+export type Trace = { provider?: 'torrentio' | 'addons'; addons?: AddonSearch[]; metadata?: MetadataSearch; listed: number; named: number; candidates: number; tested: number; mismatch: { name: number; size: number; hash: number }; oversized?: number; silent?: number; prefetched?: number };
 export function newTrace(): Trace { return { listed: 0, named: 0, candidates: 0, tested: 0, mismatch: { name: 0, size: 0, hash: 0 } }; }
 type File = { name: string; length: number; offset: number; path?: string };
 type Entry = { hash: string; index: number; files: File[]; touched: number; bytes: number; requestKey: string; verifiedHash?: string };
 type Options = { backend: string; authorization: string; provider?: typeof torrentioSources; addonJson?: AddonJson; fetcher?: typeof fetch; port?: number;
-  maxMediaBytes?: number; segmentBytes?: number; metadataTimeoutMs?: number; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
+  maxMediaBytes?: number; segmentBytes?: number; metadataTimeoutMs?: number; lateMetadataMs?: number; log?: (line: string) => void; pieceCache?: { clear: () => Promise<void>; bytes: () => Promise<number>; check: () => Promise<void> } };
 const MAX_RANGE = 8 * 1024 * 1024;
 // Per torrent entry; a segmented extraction starts a fresh entry for each segment.
 const MAX_BYTES = 128 * 1024 * 1024;
 // Finish with a classified response before the extraction client's 20s deadline.
 const STREAM_TIMEOUT_MS = 18000;
+/** Healthy swarms sent the file list within 15 s in every measurement; a mute one now fails in 20 s instead of 60. */
+export const METADATA_TIMEOUT_MS = 20000;
+/**
+ * After a missed wait the swarm is asked again for up to 40 s more (60 s in all, the old wait), but only
+ * while the engine has nothing else to do: any new request cancels it at once. Only the .torrent file is
+ * kept, so the next request for that source opens it without waiting for the swarm's file list.
+ */
+export const LATE_METADATA_MS = 40000;
+const LATE_RETRY_MS = 10 * 60000, MAX_LATE_FAILURES = 100;
+/** .torrent files by info hash, bounded in count, bytes and age; the oldest go first. */
+export function torrentCache(limits = { entries: 32, bytes: 8 * 1024 * 1024, ttlMs: 6 * 3600000 }, now = () => Date.now()) {
+  const items = new Map<string, { torrent: Buffer; at: number }>();
+  return {
+    get(hash: string) {
+      const item = items.get(hash);
+      if (item && now() - item.at > limits.ttlMs) items.delete(hash);
+      return items.get(hash)?.torrent;
+    },
+    set(hash: string, torrent: Buffer) {
+      items.delete(hash);
+      if (torrent.length > limits.bytes) return;
+      items.set(hash, { torrent, at: now() });
+      let total = 0; for (const item of items.values()) total += item.torrent.length;
+      for (const [key, item] of items) {
+        if (items.size <= limits.entries && total <= limits.bytes) break;
+        items.delete(key); total -= item.torrent.length;
+      }
+    },
+    get size() { return items.size; },
+  };
+}
 export const MAX_PARALLEL_RANGES = 12;
 
 /** Coarse size class for a rejected file: enough to size the limit, never the exact size. */
@@ -226,6 +257,54 @@ export function createTorrentAdapter(options: Options) {
   let faulted = false;
   const rangeFailures = { temporary: 0, invalid: 0, budget: 0, segment: 0 };
   const pendingControllers = new Set<AbortController>();
+  const prefetched = torrentCache();
+  const lateFailures = new Map<string, number>();
+  const lateStats = { started: 0, cached: 0, cancelled: 0, timed_out: 0, used: 0 };
+  let late: { controller: AbortController; done: Promise<void> } | undefined;
+  const log = options.log ?? (line => console.log(line));
+  function lateOutcome(outcome: 'cached' | 'cancelled' | 'timed_out') {
+    lateStats[outcome]++;
+    log(JSON.stringify({ t: new Date().toISOString(), event: 'late_metadata', outcome }));
+  }
+  const freshTorrent = (hash: string) => prefetched.get(hash);
+  /** Asks a swarm that missed the wait again, while nothing else uses the engine. */
+  function startLate(source: Source) {
+    const wait = options.lateMetadataMs ?? LATE_METADATA_MS, hash = source.infoHash;
+    if (late || closed || faulted || entry || resolving || wait <= 0 || freshTorrent(hash) || (lateFailures.get(hash) ?? 0) > Date.now()) return;
+    const controller = new AbortController();
+    pendingControllers.add(controller);
+    lateStats.started++;
+    const failed = () => {
+      lateFailures.delete(hash); lateFailures.set(hash, Date.now() + LATE_RETRY_MS);
+      for (const key of lateFailures.keys()) { if (lateFailures.size <= MAX_LATE_FAILURES) break; lateFailures.delete(key); }
+    };
+    const done = (async () => {
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(wait + 5000)]);
+        const added = await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${wait}`, { method: 'POST', body: `magnet:?xt=urn:btih:${hash}`, signal }, wait + 1000);
+        await added.body?.cancel();
+        if (!added.ok) { failed(); lateOutcome('timed_out'); return; }
+        const torrent = await bounded(await backend(`/torrents/${hash}/metadata`, { signal }), 2 * 1024 * 1024);
+        if (torrent[0] !== 0x64) throw new EngineError('invalid_torrent_metadata', 502);
+        prefetched.set(hash, torrent); lateOutcome('cached');
+      } catch {
+        if (controller.signal.aborted) lateOutcome('cancelled');
+        else { failed(); lateOutcome('timed_out'); }
+      } finally {
+        pendingControllers.delete(controller);
+        // Whether the add finished or was cut short, the engine must be left with no torrent.
+        if (!closed) await discard(hash).catch(() => { faulted = true; });
+        late = undefined;
+      }
+    })();
+    late = { controller, done };
+  }
+  async function cancelLate() {
+    const current = late;
+    if (!current) return;
+    current.controller.abort();
+    await current.done;
+  }
   function backendResponse(path: string, init: RequestInit = {}, timeout = 20000) {
     return fetcher(new URL(path, origin), { ...init, redirect: 'error', signal: init.signal || AbortSignal.timeout(timeout), headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: options.authorization } });
   }
@@ -356,7 +435,9 @@ export function createTorrentAdapter(options: Options) {
       if (resolvingKey === key) return resolving;
       throw new EngineError('resolution_busy', 429);
     }
+    let silentSource: Source | undefined;
     const task = (async () => {
+      await cancelLate();
       // A live, verified source is pinned until retirement. Discovery and extraction
       // of that exact request must not wait on the provider a second time.
       if (entry?.requestKey === key) { entry.touched = Date.now(); return inventory(); }
@@ -423,14 +504,19 @@ export function createTorrentAdapter(options: Options) {
         // selection is cleared, so large files cannot race into background downloads.
         const remaining = until - Date.now();
         if (remaining <= 1000) throw new EngineError('source_verification_timeout', 503);
-        const metadataTimeout = Math.min(options.metadataTimeoutMs ?? 60000, remaining - 1000);
+        const metadataTimeout = Math.min(options.metadataTimeoutMs ?? METADATA_TIMEOUT_MS, remaining - 1000);
         let addSettled = false;
         try {
           const asked = Date.now();
-          const added = await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${metadataTimeout}`, { method: 'POST', body: `magnet:?xt=urn:btih:${source.infoHash}` }, metadataTimeout + 1000);
+          // A .torrent read in the background needs no file list from the swarm.
+          const torrent = freshTorrent(source.infoHash);
+          if (torrent) { trace.prefetched = (trace.prefetched ?? 0) + 1; lateStats.used++; }
+          const added = torrent
+            ? await backendResponse(`/torrents?paused=true&only_files=${source.fileIdx}`, { method: 'POST', body: new Uint8Array(torrent) }, 10000)
+            : await backendResponse(`/torrents?is_url=true&paused=true&only_files=${source.fileIdx}&timeout_ms=${metadataTimeout}`, { method: 'POST', body: `magnet:?xt=urn:btih:${source.infoHash}` }, metadataTimeout + 1000);
           addSettled = true;
           // The engine answers an error once its metadata wait is over: no peer sent the file list, the engine itself is fine.
-          if (!added.ok && Date.now() - asked >= metadataTimeout - 1000) { await added.body?.cancel(); trace.silent = (trace.silent ?? 0) + 1; throw new EngineError('source_swarm_unavailable', 503); }
+          if (!torrent && !added.ok && Date.now() - asked >= metadataTimeout - 1000) { await added.body?.cancel(); trace.silent = (trace.silent ?? 0) + 1; silentSource ??= source; throw new EngineError('source_swarm_unavailable', 503); }
           const data = JSON.parse((await bounded(await checked(added), 2 * 1024 * 1024)).toString('utf8'));
           await waitForState(source.infoHash, 'paused', until);
           await json(`/torrents/${source.infoHash}/update_only_files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ only_files: [] }) });
@@ -463,7 +549,10 @@ export function createTorrentAdapter(options: Options) {
     }
     resolving = task;
     resolvingKey = key;
-    try { return await task; } finally { resolving = undefined; resolvingKey = undefined; }
+    try { return await task; } finally {
+      resolving = undefined; resolvingKey = undefined;
+      if (silentSource) startLate(silentSource);
+    }
   }
   function inventory() {
     if (!entry) return {};
@@ -499,7 +588,7 @@ export function createTorrentAdapter(options: Options) {
         const verified = Number(data?.live?.snapshot?.downloaded_and_checked_bytes);
         return reply(200, { active, managed: Number(!!entry), rangeBytes: entry?.bytes || 0,
           pieceCacheBytes: options.pieceCache ? await options.pieceCache.bytes() : null,
-          verifiedTorrentBytes: Number.isSafeInteger(verified) && verified >= 0 ? verified : null, rangeFailures });
+          verifiedTorrentBytes: Number.isSafeInteger(verified) && verified >= 0 ? verified : null, rangeFailures, lateMetadata: { ...lateStats, running: Number(!!late), kept: prefetched.size } });
       }
       if (request.method === 'POST' && request.url === '/resolve') {
         const value = await body(request);
@@ -511,7 +600,7 @@ export function createTorrentAdapter(options: Options) {
       }
       if (request.method === 'POST' && request.url === '/retire') {
         if (active || resolving) throw new EngineError('torrent_busy', 429);
-        resolving = retire().finally(() => { resolving = undefined; });
+        resolving = cancelLate().then(retire).finally(() => { resolving = undefined; });
         await resolving; return reply(200, { retired: true });
       }
       const match = request.url?.match(/^\/([a-f\d]{40})\/(\d{1,4})\/([^?]+)$/);

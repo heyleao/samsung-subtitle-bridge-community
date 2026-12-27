@@ -18,6 +18,8 @@ export type SourceSearch = {
   mismatch: { name: number; size: number; hash: number };
   /** Sources skipped because their printed size is over the limit, and swarms that sent no file list in time; absent when zero. */
   oversized?: number; silent?: number;
+  /** Sources opened from a .torrent read in the background after an earlier request missed the wait. */
+  prefetched?: number;
   addons?: AddonSearch[];
   /** Sources listed without file details whose file list was read from the swarm; absent when none was. */
   metadata?: MetadataSearch;
@@ -37,7 +39,7 @@ export function sourceSearch(value: unknown): SourceSearch | undefined {
   if (typeof v.provider !== 'string' || !PROVIDERS.includes(v.provider)) return;
   return { provider: v.provider as SourceSearch['provider'], searches: Math.max(1, count(v.searches)), listed: count(v.listed), named: count(v.named), candidates: count(v.candidates), tested: count(v.tested),
     mismatch: { name: count(m.name), size: count(m.size), hash: count(m.hash) },
-    ...(count(v.oversized) ? { oversized: count(v.oversized) } : {}), ...(count(v.silent) ? { silent: count(v.silent) } : {}),
+    ...(count(v.oversized) ? { oversized: count(v.oversized) } : {}), ...(count(v.silent) ? { silent: count(v.silent) } : {}), ...(count(v.prefetched) ? { prefetched: count(v.prefetched) } : {}),
     ...(v.provider === 'addons' && Array.isArray(v.addons) ? { addons: v.addons.slice(0, 5).map((value): AddonSearch => {
       const a = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
       return { slot: count(a.slot), host: addonHost(a.host), outcome: OUTCOMES.includes(a.outcome as string) ? a.outcome as AddonSearch['outcome'] : 'invalid', streams: count(a.streams), infohash: count(a.infohash), usable: count(a.usable), url_only: count(a.url_only), named: count(a.named) };
