@@ -22,6 +22,7 @@ export function validateConfig(input: Config): Config {
     const support = new URL(input.supportUrl);
     if (support.protocol !== 'https:' || !['buymeacoffee.com', 'www.buymeacoffee.com'].includes(support.hostname) || support.port || support.username || support.password || support.search || support.hash || !/^\/[a-zA-Z0-9_-]{1,80}\/?$/.test(support.pathname)) throw new SafeError('invalid_support_url');
   }
+  if (input.searchesPerHour !== undefined && (!Number.isInteger(input.searchesPerHour) || input.searchesPerHour < 1 || input.searchesPerHour > 120)) throw new Error('invalid_searches_per_hour');
   if (input.discoveryRead !== undefined) {
     const { attempts, timeoutMs } = input.discoveryRead;
     if (!Number.isInteger(attempts) || attempts < 1 || attempts > 3 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 20000) throw new SafeError('invalid_discovery_read');
@@ -31,6 +32,7 @@ export function validateConfig(input: Config): Config {
 
 /** Operator override of the listing reads (SSB_DISCOVERY_READ_ATTEMPTS, SSB_DISCOVERY_READ_TIMEOUT_S); validateConfig bounds it. */
 export function withDiscoveryEnv(config: Config, environment: NodeJS.ProcessEnv = process.env): Config {
+  if (environment.SSB_SEARCHES_PER_HOUR) config = { ...config, searchesPerHour: Number(environment.SSB_SEARCHES_PER_HOUR) };
   if (!environment.SSB_DISCOVERY_READ_ATTEMPTS && !environment.SSB_DISCOVERY_READ_TIMEOUT_S) return config;
   return { ...config, discoveryRead: { attempts: Number(environment.SSB_DISCOVERY_READ_ATTEMPTS ?? DISCOVERY_READ.attempts), timeoutMs: Number(environment.SSB_DISCOVERY_READ_TIMEOUT_S ?? DISCOVERY_READ.timeoutMs / 1000) * 1000 } };
 }

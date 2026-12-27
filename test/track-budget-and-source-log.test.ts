@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { Engine } from '../src/engine.js';
 import { discoverTracks, extractTrack, MAX_TEXT_TRACKS } from '../src/extractor.js';
 import { HostedState } from '../src/hosted/state.js';
-import { HostedService, type MediaRequest, type RequestDiagnostics } from '../src/hosted/service.js';
+import { HostedService, type MediaRequest, type RequestDiagnostics, SEARCHES_PER_HOUR } from '../src/hosted/service.js';
 import { requestLog, setRequestLogSink } from '../src/hosted/request-log.js';
 import { sourceSearch, type SourceSearch } from '../src/source-search.js';
 import { SafeError, type Config, type MediaFile, type SubtitleTrack } from '../src/types.js';
@@ -109,23 +109,23 @@ test('failed searches leave the catalog quota alone and are bounded by their own
     const ask = async (n: number) => { const diag: RequestDiagnostics = {}; await service.subtitles(user.installation, request(n), user.token, diag).catch(() => {}); return diag.code; };
     for (let n = 1; n <= 8; n++) assert.equal(await ask(n), 'source_identity_mismatch');
     fail = false;
-    for (let n = 11; n <= 16; n++) assert.equal(await ask(n), undefined, 'all six catalogs are still available');
-    assert.equal(await ask(17), 'rate_limited');
+    for (let n = 11; n < 11 + SEARCHES_PER_HOUR; n++) assert.equal(await ask(n), undefined, 'every catalog of the hour is still available');
+    assert.equal(await ask(11 + SEARCHES_PER_HOUR), 'rate_limited');
     advance(3600000); fail = true;
-    for (let n = 21; n <= 32; n++) assert.equal(await ask(n), 'source_identity_mismatch');
+    for (let n = 21; n <= 32; n++) assert.equal(await ask(100 + n), 'source_identity_mismatch');
     const before = resolved;
-    assert.equal(await ask(33), 'search_rate_limited');
+    assert.equal(await ask(133), 'search_rate_limited');
     assert.equal(resolved, before, 'a spent limit does not reach the engine');
-    const notice = await service.subtitles(user.installation, request(34), user.token);
-    assert.match(notice.subtitles[0]!.id, /^ssb-notice-rate_limited$/);
+    // A spent limit lists nothing: a notice entry looked like a broken subtitle on the TV.
+    assert.deepEqual((await service.subtitles(user.installation, request(134), user.token)).subtitles, []);
   });
 });
 
 test('a source that was found but fails while reading still counts as a catalog', async () => {
   await withService({ discover: async () => { throw new SafeError('subtitle_track_budget'); } }, async (service, state) => {
     const user = state.createInstallation(['eng']), codes: (string | undefined)[] = [];
-    for (let n = 1; n <= 7; n++) { const diag: RequestDiagnostics = {}; await service.subtitles(user.installation, request(n), user.token, diag).catch(() => {}); codes.push(diag.code); }
-    assert.deepEqual(codes, [...Array(6).fill('subtitle_track_budget'), 'rate_limited']);
+    for (let n = 1; n <= SEARCHES_PER_HOUR + 1; n++) { const diag: RequestDiagnostics = {}; await service.subtitles(user.installation, request(n), user.token, diag).catch(() => {}); codes.push(diag.code); }
+    assert.deepEqual(codes, [...Array(SEARCHES_PER_HOUR).fill('subtitle_track_budget'), 'rate_limited']);
   });
 });
 
