@@ -28,8 +28,8 @@ export const NOTICES: Record<string, string> = {
   exact_source_not_found: 'Fonte não encontrada no provedor de torrents. Escolha outra fonte. / Source not found.',
   media_too_large: 'Arquivo grande demais para extração. Escolha uma fonte menor. / File too large.',
   slow_swarm: 'O torrent desta fonte não está entregando dados agora. Tente outra fonte ou abra de novo em alguns minutos. / Torrent unavailable now.',
-  rate_limited: 'Limite por hora atingido. Tente de novo mais tarde. / Hourly limit reached.',
   // Kept only so notice URLs from listings cached by older versions still answer; no longer listed.
+  rate_limited: 'Limite por hora atingido. Tente de novo mais tarde. / Hourly limit reached.',
   missing_language: 'Este arquivo não tem legenda embutida no seu idioma. Escolha outra fonte. / No embedded subtitle in your language.',
 };
 function noticeCode(error: unknown): string | undefined {
@@ -50,6 +50,15 @@ const PREPARE_PER_HOUR = 4;
 const CATALOGS_PER_HOUR = 6;
 /** Searches that found no usable source have their own bound: they cost a lookup, not an extraction. */
 const FAILED_SEARCHES_PER_HOUR = 12;
+/**
+ * The TV asks for one episode twice, first with the file name only and seconds later with its size and hash.
+ * Both are one search for the hourly limit: the second within this window is not charged again, once.
+ */
+const EPISODE_CHARGE_MS = 10 * 60000, MAX_EPISODE_CHARGES = 2000;
+/** The episode a request is for, whatever else the TV sent with it. */
+export function episodeKey(owner: string, request: MediaRequest) {
+  return createHash('sha256').update(JSON.stringify([owner, request.type, request.id, request.extra.filename?.normalize('NFC') ?? null])).digest('hex');
+}
 /** Entries listed to a viewer who chose languages; their languages rank first, so others are cut. */
 const MAX_LISTED_TRACKS = 32;
 /** For the request log only; never changes the answer. */
@@ -103,6 +112,22 @@ export class HostedService {
   private timer: NodeJS.Timeout;
   private lastJob: { status: string; language?: string; completed?: number; total?: number; segment?: number; error?: string; source?: 'sidecar' | 'mkv'; sidecarFallback?: boolean } | null = null;
   private lastCatalog: { status: string; hasVideoHash: boolean; hasVideoSize: boolean; error?: string } | null = null;
+  /** Episodes charged against the hourly limit recently, and whether their one repeat was used. */
+  private charged = new Map<string, { until: number; repeated: boolean }>();
+  private repeatIsFree(episode: string) {
+    const item = this.charged.get(episode);
+    if (!item || item.until <= this.state.now() || item.repeated) return false;
+    item.repeated = true;
+    return true;
+  }
+  private rememberCharge(episode: string) {
+    this.charged.delete(episode);
+    this.charged.set(episode, { until: this.state.now() + EPISODE_CHARGE_MS, repeated: false });
+    for (const [key, item] of this.charged) {
+      if (this.charged.size <= MAX_EPISODE_CHARGES && item.until > this.state.now()) break;
+      this.charged.delete(key);
+    }
+  }
   readonly metrics = { catalogsCached: 0, captionsCached: 0, cleanupRuns: 0, cleanupErrors: 0, removedFiles: 0, removedBytes: 0 };
   constructor(readonly config: Config, readonly state: HostedState, operations?: Operations, readonly vault?: AddonVault) {
     if (config.engineMode !== 'torrent' || new URL(config.engineUrl).origin !== 'http://127.0.0.1:11470') throw new SafeError('independent_loopback_engine_required');
@@ -151,6 +176,8 @@ export class HostedService {
       if (error instanceof SafeError && error.code === 'exact_mkv_filename_required') { diag.tracks = 0; return { subtitles: [], cacheMaxAge: 0 }; }
       const code = noticeCode(error);
       if (!code) throw error;
+      // A spent hourly limit lists nothing: the TV showed its notice entry as a subtitle that fails to load.
+      if (code === 'rate_limited') { diag.tracks = 0; return { subtitles: [], cacheMaxAge: 0 }; }
       diag.tracks = 0;
       return { subtitles: [this.notice(user, token, code)], cacheMaxAge: 0 };
     }
@@ -210,7 +237,9 @@ export class HostedService {
         const identity = { hasVideoHash: !!request.extra.videoHash, hasVideoSize: !!request.extra.videoSize };
         this.lastCatalog = { status: 'resolving', ...identity };
         try {
-          this.state.check(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
+          const episode = episodeKey(user.id, request), free = this.repeatIsFree(episode);
+          // Recorded before the search, so the TV's second request is free even while the first is still running.
+          if (!free) { this.state.check(user.id, 'cold', CATALOGS_PER_HOUR, 3600000); this.rememberCharge(episode); }
           try { this.state.check(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); } catch { throw new SafeError('search_rate_limited'); }
           phase = 'resolve';
           const resolving = performance.now();
@@ -220,7 +249,7 @@ export class HostedService {
           try { file = await this.operations.resolve(request, addons.length ? { addons } : undefined, searched); }
           catch (error) { this.state.consume(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); throw error; }
           // A source was found: from here on (index reads, swarm retries) the request counts, even if it fails.
-          this.state.consume(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
+          if (!free) this.state.consume(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
           this.state.record(user.id, 'resolve', performance.now() - resolving);
           this.lastCatalog = { status: 'discovering', ...identity }; phase = 'discover';
           const discovering = performance.now();

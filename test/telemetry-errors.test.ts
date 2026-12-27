@@ -50,7 +50,9 @@ test('catalog failures are attributed to the phase and code that raised them', a
 test('rate limits, invalid requests and queue rejections are no longer invisible', async () => {
   await withService({ resolve: async () => { throw new SafeError('exact_source_not_found'); }, discover: unused, extract: unused }, async (service, state, user) => {
     for (let episode = 1; episode <= 13; episode++) {
-      assert.match(await notice(service.subtitles(user.installation, { ...request, id: `tt1234567:1:${episode}` }, user.token)), /^ssb-notice-(exact_source_not_found|rate_limited)$/);
+      const { subtitles } = await service.subtitles(user.installation, { ...request, id: `tt1234567:1:${episode}` }, user.token);
+      if (episode <= 12) assert.deepEqual(subtitles.map(s => s.id), ['ssb-notice-exact_source_not_found']);
+      else assert.deepEqual(subtitles, [], 'a spent limit lists nothing');
     }
     // Nothing extractable: an empty list, not a notice entry; still counted in telemetry.
     assert.deepEqual((await service.subtitles(user.installation, { ...request, extra: { filename: 'Episode 01.mp4' } }, user.token)).subtitles, []);

@@ -116,8 +116,8 @@ test('failed searches leave the catalog quota alone and are bounded by their own
     const before = resolved;
     assert.equal(await ask(33), 'search_rate_limited');
     assert.equal(resolved, before, 'a spent limit does not reach the engine');
-    const notice = await service.subtitles(user.installation, request(34), user.token);
-    assert.match(notice.subtitles[0]!.id, /^ssb-notice-rate_limited$/);
+    // A spent limit lists nothing: a notice entry looked like a broken subtitle on the TV.
+    assert.deepEqual((await service.subtitles(user.installation, request(34), user.token)).subtitles, []);
   });
 });
 
