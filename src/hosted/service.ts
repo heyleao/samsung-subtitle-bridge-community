@@ -46,8 +46,8 @@ function deadSwarm(error: unknown) {
 /** Service-wide budget for speculative preparation; never charged to an installation. */
 const PREPARE_OWNER = 'service:prepare';
 const PREPARE_PER_HOUR = 4;
-/** Uncached catalogs per installation; charged once a source was found. */
-const CATALOGS_PER_HOUR = 6;
+/** Uncached catalogs per installation; charged once a source was found, once per episode. SSB_SEARCHES_PER_HOUR changes it. */
+export const SEARCHES_PER_HOUR = 30;
 /** Searches that found no usable source have their own bound: they cost a lookup, not an extraction. */
 const FAILED_SEARCHES_PER_HOUR = 12;
 /**
@@ -239,7 +239,7 @@ export class HostedService {
         try {
           const episode = episodeKey(user.id, request), free = this.repeatIsFree(episode);
           // Recorded before the search, so the TV's second request is free even while the first is still running.
-          if (!free) { this.state.check(user.id, 'cold', CATALOGS_PER_HOUR, 3600000); this.rememberCharge(episode); }
+          if (!free) { this.state.check(user.id, 'cold', (this.config.searchesPerHour ?? SEARCHES_PER_HOUR), 3600000); this.rememberCharge(episode); }
           try { this.state.check(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); } catch { throw new SafeError('search_rate_limited'); }
           phase = 'resolve';
           const resolving = performance.now();
@@ -249,7 +249,7 @@ export class HostedService {
           try { file = await this.operations.resolve(request, addons.length ? { addons } : undefined, searched); }
           catch (error) { this.state.consume(user.id, 'failed_search', FAILED_SEARCHES_PER_HOUR, 3600000); throw error; }
           // A source was found: from here on (index reads, swarm retries) the request counts, even if it fails.
-          if (!free) this.state.consume(user.id, 'cold', CATALOGS_PER_HOUR, 3600000);
+          if (!free) this.state.consume(user.id, 'cold', (this.config.searchesPerHour ?? SEARCHES_PER_HOUR), 3600000);
           this.state.record(user.id, 'resolve', performance.now() - resolving);
           this.lastCatalog = { status: 'discovering', ...identity }; phase = 'discover';
           const discovering = performance.now();

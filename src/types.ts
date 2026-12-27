@@ -40,6 +40,8 @@ export interface Config {
   subtitleReaders?: number;
   /** Header and index reads while listing a torrent's tracks: a mute swarm fails within attempts x timeout. */
   discoveryRead?: { attempts: number; timeoutMs: number };
+  /** New searches an hour per installation (hosted service); default SEARCHES_PER_HOUR. */
+  searchesPerHour?: number;
 }
 export class SafeError extends Error {
   constructor(public readonly code: string) { super(code); }
