@@ -10,6 +10,7 @@ Use Linux ARM64/x86-64, Node.js 24, FFmpeg and Python 3.11+ for installer work. 
 npm ci --ignore-scripts
 npm run build
 npm run typecheck
+npm run check
 npm audit --omit=dev
 python3 setup.py --help
 python3 -c "import ast; from pathlib import Path; ast.parse(Path('setup.py').read_text()); print('setup syntax OK')"

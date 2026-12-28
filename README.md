@@ -2,7 +2,7 @@
 
 Self-hosted subtitles for the original Stremio app on Samsung TVs. Converts supported embedded text tracks to complete external SRT files, without changing the TV app or firmware.
 
-[Português (Brasil)](docs/README.pt-BR.md) | [Install](docs/SETUP.md) | [Security](SECURITY.md)
+[Português (Brasil)](docs/README.pt-BR.md) | [Como usar (pt-BR)](docs/COMO-USAR.md) | [Install](docs/SETUP.md) | [Security](SECURITY.md)
 
 <a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Support Samsung Subtitle Bridge Community" width="240"></a>
 

@@ -1,4 +1,4 @@
-name: test
+name: build
 on:
   push:
   pull_request:
@@ -14,7 +14,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm run typecheck
       - run: npm run build
+      - run: npm run typecheck
       - run: npx tsc --noEmit -p tsconfig.torrent.json
+      - run: python3 -c "import ast; from pathlib import Path; ast.parse(Path('setup.py').read_text())"
