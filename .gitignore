@@ -103,11 +103,6 @@ Desktop.ini
 /demo/
 /demos/
 /placeholder/
-# Synthetic unit tests (no media, keys or private data) are distributed so CI can run them.
-!/test/
-/test/*
-!/test/*.test.ts
-!/tsconfig.test.json
 /placeholders/
 /validation-private/
 /.validation-dist/

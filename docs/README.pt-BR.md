@@ -2,7 +2,7 @@
 
 Legendas self-hosted para o Stremio original nas TVs Samsung. Converte faixas de texto embarcadas compatíveis em arquivos SRT externos completos, sem modificar o aplicativo nem o firmware da TV.
 
-[English](../README.md) | [Instalar](SETUP.pt-BR.md) | [Segurança](../SECURITY.md)
+[English](../README.md) | [Como usar](COMO-USAR.md) | [Instalar](SETUP.pt-BR.md) | [Segurança](../SECURITY.md)
 
 <a href="https://buymeacoffee.com/hey_leao"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Apoie o Samsung Subtitle Bridge Community" width="240"></a>
 
